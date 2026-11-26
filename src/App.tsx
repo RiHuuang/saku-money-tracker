@@ -86,6 +86,7 @@ import {
 import { learnMerchant, suggestMerchant } from "./merchants";
 import { listImportDrafts } from "./importDraft";
 import { notificationCapture, notificationCaptureSupported } from "./notificationCapture";
+import { captureHealth } from "./captureHealth";
 import { inboxReadiness, inboxRows } from "./notificationRows";
 import { importRowsWaiting } from "./importTransactions";
 import { applyRecentsPrivacy, appLockStatus, appLockSupported, authenticate, defaultAppLock, loadAppLock, saveAppLock, shouldLock, type AppLockSettings, type LockAfter } from "./appLock";
@@ -210,7 +211,7 @@ export default function App() {
     [importWaiting, setImportWaiting] = useState(0), [draftsWaiting, setDraftsWaiting] = useState(0),
     [waitingRecount, setWaitingRecount] = useState(0),
     // Captured rows for the Home card (master plan 4.1): null until counted, so the card never pops in and out.
-    [inboxSummary, setInboxSummary] = useState<{ ready: number; look: number } | null>(null), [autoAdd, setAutoAdd] = useState(false),
+    [inboxSummary, setInboxSummary] = useState<{ ready: number; look: number; readerNeedsFix: boolean } | null>(null), [autoAdd, setAutoAdd] = useState(false),
     // Native builds start covered until the lock setting is read, so no amount can flash before authentication.
     [lockState, setLockState] = useState<"checking" | "covered" | "locked" | "open">(appLockSupported() ? "checking" : "open"),
     [appLock, setAppLock] = useState<AppLockSettings>(defaultAppLock);
@@ -449,6 +450,7 @@ export default function App() {
       if (settings.enabled) { setLockState("locked"); void unlock(); } else setLockState("open");
     }).catch(() => setLockState("open"));
     const listener = NativeApp.addListener("appStateChange", ({ isActive }) => {
+      if (isActive && notificationCaptureSupported()) setWaitingRecount((count) => count + 1);
       // The device-credential screen pauses Saku too; that pause is part of unlocking, not leaving.
       if (authenticating.current || !appLockRef.current.enabled) return;
       if (!isActive) { hiddenAt.current = Date.now(); setLockState((state) => state === "open" ? "covered" : state); return; }
@@ -463,11 +465,15 @@ export default function App() {
     let live = true;
     void Promise.all([
       cloud?.signedIn && cloud.user?.id ? listImportDrafts(cloud.user.id).then((drafts) => importRowsWaiting(drafts, data)).catch(() => 0) : 0,
-      notificationCaptureSupported() ? notificationCapture.inbox().then((inbox) => {
+      notificationCaptureSupported() ? Promise.all([
+        notificationCapture.inbox().catch(() => ({ items: [] })),
+        view === "overview" ? notificationCapture.status().catch(() => null) : null,
+      ]).then(([inbox, status]) => {
         const rows = inboxRows(inbox.items, data), summary = inboxReadiness(rows, data), ready = summary.ready;
-        if (live) setInboxSummary({ ready: ready.length, look: summary.look });
+        const readerNeedsFix = !!status && !status.lowRam && captureHealth(status).state === "check";
+        if (live) setInboxSummary({ ready: ready.length, look: summary.look, readerNeedsFix });
         return inbox.items.length;
-      }).catch(() => { if (live) setInboxSummary({ ready: 0, look: 0 }); return 0; }) : 0,
+      }).catch(() => { if (live) setInboxSummary({ ready: 0, look: 0, readerNeedsFix: false }); return 0; }) : 0,
     ]).then(([drafts, inbox]) => { if (live) { setImportWaiting(drafts + inbox); setDraftsWaiting(drafts); } });
     return () => { live = false; };
   }, [data, view, cloud?.signedIn, cloud?.user?.id, waitingRecount]);
@@ -900,7 +906,15 @@ export default function App() {
           </section>}
           {view === "overview" && (
             <>
-              {inboxSummary && inboxSummary.ready + inboxSummary.look > 0 ? <section className="catch-up-card inbox-card" aria-label={t("notificationsTitle")}><BellRing size={20} /><div><strong>{t("homeInboxSummary", { ready: inboxSummary.ready, look: inboxSummary.look })}</strong><div className="catch-up-actions">{inboxSummary.ready > 0 && <button className="button primary" onClick={() => { setAutoAdd(true); go("check"); setCheckTab("notifications"); }}>{t("addCount", { count: inboxSummary.ready })}</button>}<button className="button secondary" onClick={() => { setAutoAdd(false); go("check"); setCheckTab("notifications"); }}>{t("reviewRows")}</button></div></div></section>
+              {inboxSummary && (inboxSummary.readerNeedsFix || inboxSummary.ready + inboxSummary.look > 0) ? <section className="catch-up-card inbox-card" aria-label={t("notificationsTitle")}><BellRing size={20} /><div>
+                {inboxSummary.readerNeedsFix && <strong role="status">{t("notificationHealthStopped")}</strong>}
+                {inboxSummary.ready + inboxSummary.look > 0 && <strong>{t("homeInboxSummary", { ready: inboxSummary.ready, look: inboxSummary.look })}</strong>}
+                <div className="catch-up-actions">
+                  {inboxSummary.readerNeedsFix && <button className="button primary" onClick={() => { void notificationCapture.fix().catch(() => setToast(t("changeNotSaved"))); }}>{t("fixReader")}</button>}
+                  {inboxSummary.ready > 0 && <button className={`button ${inboxSummary.readerNeedsFix ? "secondary" : "primary"}`} onClick={() => { setAutoAdd(true); go("check"); setCheckTab("notifications"); }}>{t("addCount", { count: inboxSummary.ready })}</button>}
+                  {inboxSummary.ready + inboxSummary.look > 0 && <button className="button secondary" onClick={() => { setAutoAdd(false); go("check"); setCheckTab("notifications"); }}>{t("reviewRows")}</button>}
+                </div>
+              </div></section>
               : showCatchUp && <section className="catch-up-card" aria-label={t("catchUpDays")}><CalendarDays size={20} /><div><strong>{catchUpDays.length === 14 ? t("lastEntryOld") : `${catchUpAnchorChecked ? t("checkedUpTo") : t("lastEntry")} ${dayLabel(shiftDate(catchUpDays[0], -1))}`} · {t(catchUpDays.length === 1 ? "oneDayToCatchUp" : "daysToCatchUp", { count: catchUpDays.length })}</strong><div className="catch-up-actions"><button className="button primary" onClick={() => setCatchUpSheet({ days: catchUpDays, index: 0 })}>{t("fillByDay")}</button><button className="button secondary" onClick={() => { go("check"); setCheckTab("catchup"); }}>{t("importScreenshot")}</button></div></div><button className="icon-button catch-up-dismiss" aria-label={t("hideTomorrow")} title={t("hideTomorrow")} onClick={dismissCatchUp}><X size={18} /></button></section>}
               <section className="summary-grid">
                 <div className="balance-panel balance-action" role="button" tabIndex={0} aria-label={t("openMoneyByAccount")} onClick={() => setAccountsOpen(true)} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); setAccountsOpen(true); } }}>
