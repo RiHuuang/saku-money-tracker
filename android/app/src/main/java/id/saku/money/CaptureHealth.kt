@@ -8,6 +8,8 @@ import android.content.Context
 // and why it stopped. Nothing here records notification content or apps the user didn't choose.
 object CaptureHealth {
     private const val PREFS = "saku_capture_health"
+    // ApplicationExitInfo.REASON_MEMORY_LIMITER was added in API 37.2, after our compile SDK.
+    private const val REASON_MEMORY_LIMITER = 17
 
     data class Snapshot(
         val connectedAt: Long, val disconnectedAt: Long, val lastAdmittedAt: Long,
@@ -40,9 +42,10 @@ object CaptureHealth {
     }
 
     // Exits the phone caused, as opposed to the user, an app update, or Saku itself. HyperOS's cleaner reports
-    // REASON_OTHER with "OneKeyClean"; Android 17's memory limiter reports "MemoryLimiter".
+    // REASON_OTHER with "OneKeyClean". Recognize the memory limiter's early description as well as its reason code.
     fun isSystemKill(reason: Int, description: String?): Boolean = when (reason) {
-        ApplicationExitInfo.REASON_LOW_MEMORY, ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE, ApplicationExitInfo.REASON_FREEZER -> true
+        ApplicationExitInfo.REASON_LOW_MEMORY, ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE,
+        ApplicationExitInfo.REASON_FREEZER, REASON_MEMORY_LIMITER -> true
         ApplicationExitInfo.REASON_OTHER, ApplicationExitInfo.REASON_SIGNALED, ApplicationExitInfo.REASON_UNKNOWN ->
             description != null && Regex("""(?i)OneKeyClean|MemoryLimiter|lmk|kill.*(?:clean|memory|background)""").containsMatchIn(description)
         else -> false
@@ -50,7 +53,7 @@ object CaptureHealth {
 
     fun killLabel(reason: Int, description: String?): String = when {
         description != null && description.contains("OneKeyClean", ignoreCase = true) -> "cleaner"
-        description != null && description.contains("MemoryLimiter", ignoreCase = true) -> "memory_limit"
+        reason == REASON_MEMORY_LIMITER || description?.contains("MemoryLimiter", ignoreCase = true) == true -> "memory_limit"
         reason == ApplicationExitInfo.REASON_LOW_MEMORY -> "low_memory"
         reason == ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "battery"
         reason == ApplicationExitInfo.REASON_FREEZER -> "frozen"

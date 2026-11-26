@@ -237,6 +237,8 @@ class CapturePipelineTest {
     fun exitsThePhoneCausedAreToldApartFromUserAndUpdateExits() {
         assertTrue(CaptureHealth.isSystemKill(ApplicationExitInfo.REASON_OTHER, "OneKeyClean"))
         assertTrue(CaptureHealth.isSystemKill(ApplicationExitInfo.REASON_OTHER, "MemoryLimiter:AnonSwap"))
+        assertTrue(CaptureHealth.isSystemKill(17, null)) // API 37.2 REASON_MEMORY_LIMITER, without a description.
+        assertEquals("memory_limit", CaptureHealth.killLabel(17, null))
         assertTrue(CaptureHealth.isSystemKill(ApplicationExitInfo.REASON_LOW_MEMORY, null))
         assertFalse(CaptureHealth.isSystemKill(ApplicationExitInfo.REASON_USER_REQUESTED, "OneKeyClean"))
         assertFalse(CaptureHealth.isSystemKill(ApplicationExitInfo.REASON_PACKAGE_UPDATED, null))
