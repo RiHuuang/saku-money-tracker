@@ -26,8 +26,8 @@ export function usePlanSuggestion({ income, kind, pockets, data, month, userId }
     const id = ++request.current;
     setState("thinking");
     try {
-      // Asking for a suggestion is the consent; its receipt is recorded once.
-      const answer = await withConsent(userId, "ai_budget", () => suggestBudget(userId, { income, kind, pockets: rows.map((row) => ({ key: row.key, name: row.name, group: row.group, baseline: row.amount, spend: row.spend, fixed: row.fixed })) }));
+      // Asking for a suggestion is a fresh choice to use AI.
+      const answer = await withConsent(userId, "ai_budget", () => suggestBudget(userId, { income, kind, pockets: rows.map((row) => ({ key: row.key, name: row.name, group: row.group, baseline: row.amount, spend: row.spend, fixed: row.fixed })) }), true);
       if (id !== request.current) return;
       if (answer.source !== "ai") { setState("basic"); return; }
       setRows((current) => current.map((row) => {

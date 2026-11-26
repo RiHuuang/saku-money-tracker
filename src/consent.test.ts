@@ -9,11 +9,16 @@ const memory = () => {
 // A fake server: records every request; requests can be made to fail or to wait for a release.
 const fakeServer = () => {
   const server = { state: new Map<string, boolean>(), sent: [] as boolean[], offline: false, hold: null as null | Promise<void> };
-  const send = async (userId: string, purpose: ConsentPurpose, _version: number, granted: boolean) => {
+  const send = async (userId: string, purpose: ConsentPurpose, _version: number, granted: boolean, ifMissing: boolean) => {
     if (server.hold) await server.hold;
     if (server.offline) throw new Error("offline");
+    const key = `${userId}|${purpose}`;
+    if (granted && ifMissing && server.state.has(key)) {
+      if (!server.state.get(key)) throw Object.assign(new Error("consent_required"), { status: 403 });
+      return;
+    }
     server.sent.push(granted);
-    server.state.set(`${userId}|${purpose}`, granted);
+    server.state.set(key, granted);
   };
   return { server, send };
 };
@@ -32,7 +37,7 @@ test("offline revoke, re-grant and revoke again leaves the server withdrawn afte
   await store.ensure("u", R);
   server.offline = true;
   await store.withdraw("u", R).catch(() => undefined);
-  await store.ensure("u", R).catch(() => undefined);
+  await store.grant("u", R).catch(() => undefined);
   await store.withdraw("u", R).catch(() => undefined);
   assert.equal(server.state.get("u|notification_reader"), true, "nothing reached the server while offline");
   server.offline = false;
@@ -45,7 +50,7 @@ test("quick off-then-on taps are sent in order and end on", async () => {
   await store.ensure("u", R);
   let release!: () => void;
   server.hold = new Promise((resolve) => { release = resolve; });
-  const off = store.withdraw("u", R), on = store.ensure("u", R);
+  const off = store.withdraw("u", R), on = store.grant("u", R);
   server.hold = null;
   release();
   await Promise.all([off, on]);
@@ -73,6 +78,7 @@ test("clearing the account forgets every choice, and a stale mark from earlier b
   assert.equal(store.isOn("u", "merchant_tidy"), true);
   await store.ensure("u", R);
   store.clear("u");
+  server.state.clear();
   assert.equal(store.isOn("u", R), false);
   await store.ensure("u", R);
   assert.deepEqual(server.sent, [true, true], "after deletion the receipt is sent again");
@@ -81,12 +87,37 @@ test("clearing the account forgets every choice, and a stale mark from earlier b
 test("a 403 after the user turned a purpose off is not overridden by a resend", async () => {
   const { withConsentFor } = await import("./consent");
   const { server, send } = fakeServer(), storage = memory(), store = createConsentStore(() => storage, send);
-  const refused = Object.assign(new Error("consent_required"), { status: 403 });
+  const refused = Object.assign(new Error("consent_missing"), { status: 403 });
   let calls = 0;
-  await assert.rejects(withConsentFor(store, "u", "merchant_tidy", async () => { calls++; await store.withdraw("u", "merchant_tidy"); throw refused; }), /consent_required/);
+  await assert.rejects(withConsentFor(store, "u", "merchant_tidy", async () => { calls++; await store.withdraw("u", "merchant_tidy"); throw refused; }), /consent_missing/);
   assert.equal(calls, 1, "no second AI call");
   assert.equal(store.isOn("u", "merchant_tidy"), false);
   assert.equal(server.state.get("u|merchant_tidy"), false, "the server keeps the withdrawal");
   let retried = 0;
-  assert.equal(await withConsentFor(store, "u", "ai_import", async () => { if (retried++ === 0) throw refused; return "ok"; }), "ok", "a lost receipt is re-sent once and the call retried");
+  assert.equal(await withConsentFor(store, "u", "ai_import", async () => {
+    if (retried++ === 0) { server.state.delete("u|ai_import"); throw refused; }
+    return server.state.get("u|ai_import") ? "ok" : "blocked";
+  }), "ok", "a lost receipt is re-sent once and the call retried");
+});
+
+test("another device cannot restore a withdrawn receipt from a cached or pending choice", async () => {
+  const { withConsentFor } = await import("./consent");
+  const { server, send } = fakeServer();
+  const local = memory(), first = createConsentStore(() => local, send);
+  const memoryOnSecond = memory();
+  const second = createConsentStore(() => memoryOnSecond, send);
+  const purpose = "merchant_tidy", key = `u|${purpose}`;
+  await first.ensure("u", purpose);
+  await second.withdraw("u", purpose);
+  let calls = 0;
+  await assert.rejects(withConsentFor(first, "u", purpose, async () => {
+    calls++;
+    if (!server.state.get(key)) throw Object.assign(new Error("consent_required"), { status: 403 });
+  }), /consent_required/);
+  assert.equal(calls, 1);
+  await assert.rejects(first.restore("u", purpose), /consent_required/);
+  await first.retry("u");
+  assert.equal(server.state.get(key), false);
+  await first.grant("u", purpose);
+  assert.equal(server.state.get(key), true);
 });

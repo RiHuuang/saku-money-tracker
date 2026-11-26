@@ -1,4 +1,4 @@
-import { lastPocketFor, type Data } from "./domain";
+import { lastPocketFor, shiftDate, type Data } from "./domain";
 import type { ImportRow } from "./importDraft";
 import { importRowAccount, importRowReady, importRowsNeedingDuplicateConfirmation, suggestImportDecision } from "./importTransactions";
 import { merchantKey, suggestMerchant } from "./merchants";
@@ -49,8 +49,6 @@ export function inboxRows(items: readonly InboxItem[], data: Data): Notification
 }
 
 const INCOME_READY_LIMIT = 10_000_000;
-const minutesOf = (time?: string) => time ? Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5)) : null;
-
 // Guards from the master plan: under Rp 10.000.000; no opposite-direction row of the same amount within 30 minutes,
 // in the inbox or the ledger; and the sender isn't the user's own name (a transfer between their own accounts).
 export function incomeLooksSafe(row: NotificationRow, inbox: readonly NotificationRow[], data: Pick<Data, "transactions" | "name">): boolean {
@@ -58,12 +56,17 @@ export function incomeLooksSafe(row: NotificationRow, inbox: readonly Notificati
   const own = data.name.trim().toLocaleLowerCase("id-ID");
   if (own.length >= 3 && row.name.toLocaleLowerCase("id-ID").includes(own)) return false;
   if (inbox.some((other) => other.id !== row.id && other.direction === "expense" && other.amount === row.amount && Math.abs(other.occurredAt - row.occurredAt) <= PAIR_WINDOW_MS)) return false;
-  const at = new Date(row.occurredAt), minute = at.getHours() * 60 + at.getMinutes();
+  const minute = new Date(row.occurredAt).setSeconds(0, 0);
   return !data.transactions.some((transaction) => {
-    if (transaction.type !== "expense" || transaction.amount !== row.amount || transaction.date !== row.date) return false;
-    const other = minutesOf(transaction.time);
-    // A ledger row without a time could be any time that day, so it counts as close.
-    return other === null || Math.abs(other - minute) <= 30;
+    if (transaction.type !== "expense" || transaction.amount !== row.amount) return false;
+    if (transaction.time) {
+      const other = new Date(`${transaction.date}T${transaction.time}:00`).getTime();
+      return Math.abs(other - minute) <= PAIR_WINDOW_MS;
+    }
+    // An undated time could fall anywhere within the transaction's local calendar day.
+    const start = new Date(`${transaction.date}T00:00:00`).getTime();
+    const end = new Date(`${shiftDate(transaction.date, 1)}T00:00:00`).getTime();
+    return start <= minute + PAIR_WINDOW_MS && end > minute - PAIR_WINDOW_MS;
   });
 }
 

@@ -28,22 +28,29 @@ export function validateConsentInput(input) {
   if (!Object.hasOwn(CONSENT_VERSIONS, purpose)) throw new Error("Unknown consent purpose");
   if (input.version !== CONSENT_VERSIONS[purpose]) throw new Error("Agree to the current version");
   if (typeof input.granted !== "boolean") throw new Error("Say whether consent is granted or withdrawn");
-  return { purpose, version: input.version, granted: input.granted };
+  if (input.ifMissing !== undefined && typeof input.ifMissing !== "boolean") throw new Error("Invalid receipt mode");
+  return { purpose, version: input.version, granted: input.granted, ifMissing: input.ifMissing === true };
 }
 
-export async function recordConsent(db, uid, { purpose, version, granted }, now = Date.now()) {
+export async function recordConsent(db, uid, { purpose, version, granted, ifMissing }, now = Date.now()) {
   await db.prepare(CONSENT_TABLE).run();
-  if (granted) {
+  if (granted && ifMissing) {
+    await db.prepare("INSERT INTO consents(uid,purpose,version,granted_at,withdrawn_at) VALUES(?,?,?,?,NULL) ON CONFLICT(uid,purpose) DO NOTHING")
+      .bind(uid, purpose, version, now).run();
+    if (await consentStatus(db, uid, purpose) !== "granted") return null;
+  } else if (granted) {
     await db.prepare("INSERT INTO consents(uid,purpose,version,granted_at,withdrawn_at) VALUES(?,?,?,?,NULL) ON CONFLICT(uid,purpose) DO UPDATE SET version=excluded.version, granted_at=excluded.granted_at, withdrawn_at=NULL")
       .bind(uid, purpose, version, now).run();
   } else {
-    await db.prepare("UPDATE consents SET withdrawn_at=? WHERE uid=? AND purpose=? AND withdrawn_at IS NULL").bind(now, uid, purpose).run();
+    await db.prepare("INSERT INTO consents(uid,purpose,version,granted_at,withdrawn_at) VALUES(?,?,?,0,?) ON CONFLICT(uid,purpose) DO UPDATE SET withdrawn_at=excluded.withdrawn_at WHERE consents.withdrawn_at IS NULL")
+      .bind(uid, purpose, version, now).run();
   }
   return { purpose, version, granted, at: now };
 }
 
-export async function hasConsent(db, uid, purpose) {
+export async function consentStatus(db, uid, purpose) {
   await db.prepare(CONSENT_TABLE).run();
-  const row = await db.prepare("SELECT version FROM consents WHERE uid=? AND purpose=? AND withdrawn_at IS NULL").bind(uid, purpose).first();
-  return Boolean(row) && row.version === CONSENT_VERSIONS[purpose];
+  const row = await db.prepare("SELECT version, withdrawn_at FROM consents WHERE uid=? AND purpose=?").bind(uid, purpose).first();
+  if (!row) return "missing";
+  return row.withdrawn_at === null && row.version === CONSENT_VERSIONS[purpose] ? "granted" : "required";
 }

@@ -98,6 +98,18 @@ test("captured income starts ready only when it can't be the user's own money mo
   assert.equal(inboxRows([income()], data)[0].decision, "later", "a same-day ledger row with no time counts as close");
 });
 
+test("income near midnight stays in review when the matching debit is on the adjacent day", () => {
+  const data = ledger();
+  const incoming = item({ direction: "income", account: "GoPay", rawMerchant: "Top-up received", occurredAt: new Date(2026, 9, 27, 0, 5).getTime() });
+  const debit = { id: "prior", name: "Transfer", amount: incoming.amount, type: "expense" as const, date: "2026-10-26", time: "23:55", account: "BCA", pocketId: "", note: "" };
+  data.transactions = [debit];
+  assert.equal(inboxRows([incoming], data)[0].decision, "later");
+  data.transactions = [{ ...debit, time: "23:30" }];
+  assert.equal(inboxRows([incoming], data)[0].decision, "ready");
+  data.transactions = [{ ...debit, time: undefined }];
+  assert.equal(inboxRows([incoming], data)[0].decision, "later");
+});
+
 test("the last pocket used for a name is prefilled, and a rule is learned only with a pocket (4.3)", () => {
   const data = ledger();
   data.transactions = [{ id: "old", name: "QRIS ALFAMART 0123", amount: 20_000, type: "expense", date: "2026-10-20", pocketId: "groceries", account: "BCA", note: "" }];

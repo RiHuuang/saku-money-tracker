@@ -5,7 +5,7 @@ import { BellRing, Pause, Play, Settings } from "lucide-react";
 import type { Data } from "./domain";
 import { notificationCapture, type CaptureStatus } from "./notificationCapture";
 import { loadCleaningOptIn, saveCleaningOptIn } from "./merchantCleaning";
-import { ensureConsentReceipt, hasConsentReceipt, retryPendingWithdrawals, withdrawConsentReceipt } from "./consent";
+import { ensureConsentReceipt, grantConsentReceipt, hasConsentReceipt, retryPendingWithdrawals, withdrawConsentReceipt } from "./consent";
 import { ChoiceField, SettingsCard } from "./components";
 import { captureHealth, keepRunningSteps, showKeepRunning } from "./captureHealth";
 
@@ -66,7 +66,7 @@ export default function NotificationAccess({ data, userId, notify }: { data: Dat
   const turnOn = () => void run(async () => {
     for (const app of detected) await notificationCapture.setApp({ packageName: app.packageName, account: accountFor(app.suggestedAccount) });
     // The tap that names the apps, with the four facts on screen, is the consent (UU PDP); its receipt is kept.
-    if (userId) void ensureConsentReceipt(userId, "notification_reader").catch(() => { /* Retried on the next tap. */ });
+    if (userId) void grantConsentReceipt(userId, "notification_reader").catch(() => { /* Retried on the next tap. */ });
     awaitingAccess.current = true;
     const result = await notificationCapture.openSettings();
     setAskedAccess(true);
@@ -91,7 +91,7 @@ export default function NotificationAccess({ data, userId, notify }: { data: Dat
       <label className="checkbox-label"><input type="checkbox" checked={!!app.account} disabled={busy || !app.installed || !data.accounts.length} onChange={(event) => void run(() => notificationCapture.setApp({ packageName: app.packageName, account: event.target.checked ? accountFor(app.suggestedAccount) : "" }))} /> {app.name}{!app.installed && <small> · {t("notInstalled")}</small>}</label>
       {app.account && <ChoiceField className="notification-app-account" label={t("sakuAccountFor", { app: app.name })} hideLabel value={data.accounts.includes(app.account) ? app.account : ""} disabled={busy} placeholder={t("chooseAnAccount")} onValueChange={(account) => void run(() => notificationCapture.setApp({ packageName: app.packageName, account }))} options={data.accounts.map((name) => ({ value: name, label: name }))} />}
     </div>)}</div>
-    <label className="switch-row"><span>{t("tidyMerchantNames")}<small id="tidy-names-body" className="switch-help">{t("tidyMerchantNamesBody")}</small></span><input type="checkbox" role="switch" aria-describedby="tidy-names-body" checked={cleaning} onChange={(event) => { const next = event.target.checked; setCleaning(next); void saveCleaningOptIn(next).catch(() => notify(t("changeNotSaved"))); if (userId) void (next ? ensureConsentReceipt(userId, "merchant_tidy") : withdrawConsentReceipt(userId, "merchant_tidy")).catch(() => { /* Retried before the next tidy call. */ }); }} /></label>
+    <label className="switch-row"><span>{t("tidyMerchantNames")}<small id="tidy-names-body" className="switch-help">{t("tidyMerchantNamesBody")}</small></span><input type="checkbox" role="switch" aria-label={t("tidyMerchantNames")} aria-describedby="tidy-names-body" checked={cleaning} onChange={(event) => { const next = event.target.checked; setCleaning(next); void saveCleaningOptIn(next).catch(() => notify(t("changeNotSaved"))); if (userId) void (next ? grantConsentReceipt(userId, "merchant_tidy") : withdrawConsentReceipt(userId, "merchant_tidy")).catch(() => { /* Retried before the next tidy call. */ }); }} /></label>
     {!status.granted && (enabled.length || detected.length) > 0 && <div className="notification-disclosure">
       <p><strong>{t("whatSakuReads")}</strong> {t("whatSakuReadsBody", { apps: names })}</p>
       <p><strong>{t("whatItKeeps")}</strong> {t("whatItKeepsBody")}</p>

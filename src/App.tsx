@@ -87,9 +87,7 @@ import { learnMerchant, suggestMerchant } from "./merchants";
 import { listImportDrafts } from "./importDraft";
 import { notificationCapture, notificationCaptureSupported } from "./notificationCapture";
 import { inboxReadiness, inboxRows } from "./notificationRows";
-import NotificationAccess from "./NotificationAccess";
 import { importRowsWaiting } from "./importTransactions";
-import { AccountEditor, AccountsOverview, accountColor } from "./AccountsOverview";
 import { applyRecentsPrivacy, appLockStatus, appLockSupported, authenticate, defaultAppLock, loadAppLock, saveAppLock, shouldLock, type AppLockSettings, type LockAfter } from "./appLock";
 import { LocalNotifications } from "@capacitor/local-notifications";
 import { defaultReminder, loadReminder, remindersSupported, requestReminderPermission, saveReminder, syncReminders, type ReminderSettings } from "./reminders";
@@ -112,6 +110,7 @@ import {
   SegmentedChoice,
   TransactionList,
   SettingsCard,
+  accountColor,
 } from "./components";
 const Onboarding = lazy(() => import("./Onboarding"));
 const PocketPlanner = lazy(() => import("./PocketPlanner"));
@@ -120,6 +119,9 @@ const CatchUp = lazy(() => import("./CatchUp"));
 const Plans = lazy(() => import("./Plans"));
 const CatchUpDays = lazy(() => import("./CatchUpDays"));
 const NotificationReview = lazy(() => import("./NotificationReview"));
+const NotificationAccess = lazy(() => import("./NotificationAccess"));
+const AccountsOverview = lazy(() => import("./AccountsOverview").then((module) => ({ default: module.AccountsOverview })));
+const AccountEditor = lazy(() => import("./AccountsOverview").then((module) => ({ default: module.AccountEditor })));
 const learnsMerchant = (t: Transaction) => t.type === "expense" && (!t.kind || t.kind === "card_purchase");
 function SheetMessage({ children }: { children: ReactNode }) {
   const [dialog, setDialog] = useState<HTMLDialogElement | null>(null);
@@ -456,7 +458,7 @@ export default function App() {
   }, []);
   useEffect(() => {
     // Recount after leaving Catch up or saving, so the badge reflects rows still waiting in local drafts.
-    if (!data) { setImportWaiting(0); return; }
+    if (!data) { setImportWaiting(0); setInboxSummary(null); return; }
     let live = true;
     void Promise.all([
       cloud?.signedIn && cloud.user?.id ? listImportDrafts(cloud.user.id).then((drafts) => importRowsWaiting(drafts, data)).catch(() => 0) : 0,
@@ -464,7 +466,7 @@ export default function App() {
         const rows = inboxRows(inbox.items, data), summary = inboxReadiness(rows, data), ready = summary.ready;
         if (live) setInboxSummary({ ready: ready.length, look: summary.look });
         return inbox.items.length;
-      }).catch(() => 0) : 0,
+      }).catch(() => { if (live) setInboxSummary({ ready: 0, look: 0 }); return 0; }) : 0,
     ]).then(([drafts, inbox]) => { if (live) { setImportWaiting(drafts + inbox); setDraftsWaiting(drafts); } });
     return () => { live = false; };
   }, [data, view, cloud?.signedIn, cloud?.user?.id, waitingRecount]);
@@ -658,7 +660,7 @@ export default function App() {
     return <WorkspaceChoice local={resolution.local} remote={resolution.remote} onChoose={async (chosen, localWins) => {
       if (localWins) { await saveData(chosen); if (resolution.remoteState) setCloud(await resolveCloudWithLocal(resolution.remoteState)); else setCloud((value) => value ? { ...value, dirty: true } : value); setData(chosen); void queueSync(chosen); } else { await replaceData(chosen); if (resolution.remoteState) setCloud(await adoptCloudSnapshot(resolution.remoteState, true, chosen)); } setData(chosen); setResolution(null); if (!chosen.transactions.length && !chosen.pockets.length && !chosen.accounts.length) setEdit({ type: "start" });
     }} onBackup={() => void download(`saku-local-backup-${today()}.json`, JSON.stringify(resolution.local, null, 2), "application/json")} />;
-  if (!data)
+  if (!data || (view === "overview" && notificationCaptureSupported() && !inboxSummary))
     return (
       <div className="loading">
         <span className="brand-mark">
@@ -974,7 +976,7 @@ export default function App() {
                 </div>
               </section>
               <section className="account-balance-strip" aria-label={t("accountBalances")}>{stats.accounts.map((item) => <button type="button" className="account-balance-item" key={item.account} aria-label={t("accountCardLabel", { account: item.account, amount: money(item.balance) })} onClick={() => setSelectedAccount(item.account)}><span className="account-balance-icon" style={{ color: accountColor(data, item.account) }}><Wallet size={16} /></span><span><small>{item.account}</small><strong>{money(item.balance)}</strong></span></button>)}</section>
-              {accountsOpen && !selectedAccount && <AccountsOverview data={data} monthTransactions={stats.transactions} onClose={() => setAccountsOpen(false)} onEdit={(account) => setSelectedAccount(account)} />}
+              {accountsOpen && !selectedAccount && <Suspense fallback={null}><AccountsOverview data={data} monthTransactions={stats.transactions} onClose={() => setAccountsOpen(false)} onEdit={(account) => setSelectedAccount(account)} /></Suspense>}
               {!!dueBills.length && <section className="due-list home-due-bills"><div className="section-heading"><h2>{t("billsToRecord")}</h2><button className="text-button" type="button" onClick={() => { setPlansTab("bills"); go("plans"); }}>{t("viewBills")} <ArrowRight size={16} /></button></div>{dueBills.slice(0, 3).map(({ rule, date }) => <button type="button" className="due-row" key={`${rule.id}:${date}`} onClick={() => { setPlansTab("bills"); go("plans"); }}><CalendarDays size={17} /><span><strong>{rule.name}</strong><small>{t("dueOn", { date })}</small></span><strong>{money(rule.amount)}</strong><ArrowRight size={16} /></button>)}</section>}
               <section className="daily-strip" aria-label={t("quickEntriesLabel")}>
                 <div className="daily-check"><span>{t("currentWeek")}</span><strong>{money(weekSpend)} {t("spent")}</strong><small>{weekTop?.amount ? t("largestPocket", { name: weekTop.name }) : t("noSpending")}</small></div>
@@ -1267,7 +1269,7 @@ export default function App() {
           </>}
         </main>
       </div>
-      {editingAccount && <AccountEditor data={data} account={editingAccount} busy={busy} onClose={() => setEditingAccount("")} onAdjust={(account) => setEdit({ type: "balance_adjustment", account })} onSave={async (next, message, renamed) => {
+      {editingAccount && <Suspense fallback={null}><AccountEditor data={data} account={editingAccount} busy={busy} onClose={() => setEditingAccount("")} onAdjust={(account) => setEdit({ type: "balance_adjustment", account })} onSave={async (next, message, renamed) => {
         const ok = await commit(next, message);
         if (ok && !renamed && !next.accounts.includes(editingAccount)) {
           const removed = editingAccount;
@@ -1280,7 +1282,7 @@ export default function App() {
           if (notificationCaptureSupported()) void notificationCapture.status().then((status) => Promise.all(status.apps.filter((app) => app.account === renamed.from).map((app) => notificationCapture.setApp({ packageName: app.packageName, account: renamed.to })))).catch(() => {});
         }
         return ok;
-      }} />}
+      }} /></Suspense>}
       {!selectedAccount && (view === "overview" || view === "transactions" || (view === "pockets" && selectedPocket)) && <button className="mobile-add-action" onClick={() => setEdit({ type: "transaction", pocketId: selectedPocket?.id })}><Plus size={20} /> {t("addTransaction")}</button>}
       <nav className="bottom-nav" aria-label={t("mobileNavigation")}>
         {mobileNavigation.map((n) => (
@@ -2413,7 +2415,7 @@ function SettingsView({
   }
   return (
     <div className="settings-content">
-      {notificationCaptureSupported() && <NotificationAccess data={data} userId={cloud?.signedIn ? cloud.user?.id : undefined} notify={notify} />}
+      {notificationCaptureSupported() && <Suspense fallback={null}><NotificationAccess data={data} userId={cloud?.signedIn ? cloud.user?.id : undefined} notify={notify} /></Suspense>}
       <SettingsCard title={t("yourAccounts")} summary={t("accountsCount", { count: data.accounts.length })} defaultOpen>
         <section>
           <h2>{t("yourAccounts")}</h2>

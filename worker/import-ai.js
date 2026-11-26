@@ -55,11 +55,11 @@ const HINTS = {
   bni: "This is a BNI (wondr) statement or history. Each amount has a D/K flag: D is money out and K is money in. Amounts use commas for thousands (387,500.00). Only IDR amounts are rupiah. On a credit-card bill, CR marks a payment or refund.",
   cimb: "This is a CIMB Niaga (OCTO) statement or history. Debet is money out and Credit is money in; when an amount has no sign, the change in Balance shows its direction. Amounts use commas for thousands. On a credit-card bill, CR marks a payment or refund.",
   permata: "This is a Permata (Permata ME) statement or history. Debet is money out and Kredit is money in. Savings amounts use dots for thousands (58.689,08); credit-card bills use commas (227,711), and CR marks a payment or refund.",
-  ocbc: "This is an OCBC statement or history. DEBET is money out and KREDIT is money in; 0.00 in the other column means no amount. A 'Berita' line describes the row above it. Only IDR amounts are rupiah.",
+  ocbc: "This is an OCBC statement or history. DEBET is money out and KREDIT is money in; 0.00 in the other column means no amount. A 'Berita' line describes the row above it. Only IDR amounts are rupiah. Round each printed transaction amount to the nearest whole rupiah, with .50 or more rounded up: 4,201.65 becomes 4202 and 840.92 becomes 841.",
   maybank: "This is a Maybank statement or history. DEBIT is money out and KREDIT is money in; KODE is a code, not an amount. Ignore the RINGKASAN REKENING summary repeated on each page. Savings amounts use dots for thousands; current accounts use commas.",
   danamon: "This is a Danamon (D-Bank PRO) statement or history. Debit amounts print with a minus and are money out; Kredit is money in. Amounts use dots for thousands (100.000,00). Months are Indonesian (Agu, Okt).",
   btn: "This is a BTN (balé) statement or history. Debit is money out and Kredit is money in; amounts use dots for thousands. A KPR mortgage statement shows debt, not cash: return rows:[] for it.",
-  superbank: "This is a Superbank statement or history. Uang Keluar is money out and Uang Masuk is money in; amounts use dots for thousands. Moves between Tabungan Utama, Saku, Celengan and OVO Nabung are internal transfers. Interest and its tax are separate rows.",
+  superbank: "This is a Superbank statement or history. Uang Keluar is money out and Uang Masuk is money in; dots separate thousands and a final comma separates sen. Round the absolute transaction amount to the nearest whole rupiah: +Rp2.345,67 becomes 2346, and -Rp367,91 becomes 368. Moves between Tabungan Utama, Saku, Celengan and OVO Nabung are internal transfers. Interest and its tax are separate rows.",
   jenius: "This is a Jenius (SMBC Indonesia) statement or history. Moves between the user's own Jenius accounts are internal transfers. On a credit-card bill, CR marks a payment or refund.",
   linkaja: "This is a LinkAja wallet history. Uang Keluar is money out and Uang Masuk is money in; amounts are whole rupiah with dots for thousands.",
   ovo: "This is an OVO wallet history. OVO Points are rewards, not rupiah. A top-up fee is its own fee row, separate from the top-up. Rp100.000.00 means 100000 rupiah.",
@@ -70,7 +70,7 @@ const HINTS = {
 // statements Saku can't read yet.
 function bankRules(input) {
   const bank = bankById(input.bank || (input.source !== "auto" ? input.source : ""));
-  if (bank?.id === "bca" && input.source === "auto") return " This is a BCA e-statement. Descriptions may continue on the line after the dated amount row. Attach that continuation to the same transaction: if it names the recipient or merchant, use that name for cleanName rather than the generic TRSF E-BANKING or E-Banking label.";
+  if (bank?.id === "bca" && input.kind === "text" && input.source === "auto") return " This is a BCA e-statement. For name use only the description on the dated amount line, excluding the date, monetary cells and separate DB/CR amount flag. Keep any continuation off name. If a continuation names the recipient or merchant, use it for cleanName on the same row. Never emit the continuation as a separate row.";
   if (HINTS[bank?.id]) return ` ${HINTS[bank.id]}`;
   if (input.source === "auto" && !input.bank) return ` Also return bank at the top level of the JSON object: one of ${BANK_IDS.join(", ")} for the bank or wallet whose app or statement this is, or other.`;
   return "";
@@ -135,6 +135,26 @@ function printedDateAppearsInText(dateEvidence, sourceText) {
   return Boolean(dateEvidence) && normalize(sourceText).includes(normalize(dateEvidence));
 }
 
+function printedBcaTransfer(sourceText, date, description) {
+  if (!date || !/^TRSF E-BANKING (?:DB|CR)\b/i.test(description) || !/(?:^|\n)\s*REKENING TAHAPAN\b/i.test(sourceText)) return null;
+  const lines = sourceText.split(/\r?\n/).map((line) => line.replace(/\s+/g, " ").trim());
+  const prefix = `${date} `.toUpperCase();
+  const read = description.replace(/\s+/g, " ").toUpperCase();
+  const matches = [];
+  for (const [index, line] of lines.entries()) {
+    if (!line.toUpperCase().startsWith(prefix)) continue;
+    const dated = line.slice(prefix.length);
+    const money = dated.search(/ \d[\d,]*\.\d{2}(?: |$)/);
+    if (money < 0) continue;
+    const name = dated.slice(0, money);
+    const next = lines[index + 1] || "";
+    const party = /^[\p{L}][\p{L} .&'()-]{2,59}$/u.test(next)
+      && !/^(?:saldo|bersambung|halaman|mutasi|berita|rekening|tanggal|biaya)\b/i.test(next) ? next : "";
+    if (read === name.toUpperCase() || (party && read === `${name} ${party}`.toUpperCase())) matches.push({ name, party });
+  }
+  return matches.length === 1 ? matches[0] : null;
+}
+
 // Summary evidence validates observations; it never generates ledger rows or balances.
 export function parseImportSummary(answer) {
   const raw = answer?.choices?.[0]?.message?.content ?? answer?.response;
@@ -173,8 +193,14 @@ export function parseImportAnswer(answer, kind = "text", reviewMonth = "", sourc
     const dateEvidence = typeof row.dateEvidence === "string" ? row.dateEvidence.trim().slice(0, 80) : "";
     const printedDate = dateFromPrintedEvidence(dateEvidence, kind === "text" ? reviewMonth : "");
     let date = kind === "text" && sourceText && !printedDateAppearsInText(dateEvidence, sourceText) ? "" : printedDate;
-    const name = typeof row.name === "string" ? row.name.trim().slice(0, 100) : "";
-    const cleaned = typeof row.cleanName === "string" ? row.cleanName.replace(/\s+/g, " ").trim() : "";
+    const description = typeof row.name === "string" ? row.name.trim().slice(0, 100) : "";
+    const transfer = kind === "text" ? printedBcaTransfer(sourceText, dateEvidence, description) : null;
+    const name = transfer?.name || description;
+    let cleaned = typeof row.cleanName === "string" ? row.cleanName.replace(/\s+/g, " ").trim() : "";
+    if (transfer?.party) {
+      const generic = !cleaned || /^(?:e[ -]?banking|transfer|bca|trsf e[ -]?banking)\b/i.test(cleaned);
+      if (generic || transfer.party.toLowerCase().endsWith(` ${cleaned.toLowerCase()}`)) cleaned = transfer.party;
+    }
     const cleanName = cleaned && cleaned.length <= 60 && !/\d{4}/.test(cleaned) ? cleaned : name.slice(0, 60);
     const paymentMethod = typeof row.paymentMethod === "string" ? row.paymentMethod.trim().slice(0, 60) : "";
     const amount = wholeRupiah(row.amount);

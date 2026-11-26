@@ -41,7 +41,7 @@ crypto.subtle.timingSafeEqual = nodeCrypto.timingSafeEqual;
 try {
   const refused = await clean();
   assert.equal(refused.status, 403, "an AI route refuses a user with no consent receipt");
-  assert.match(await refused.text(), /consent_required/);
+  assert.match(await refused.text(), /consent_missing/);
   assert.equal(aiCalls, 0, "nothing reaches the AI binding without consent");
   assert.equal((await post("/v1/budget/suggest", { income: 5_000_000, kind: "fixed", pockets: [] })).status, 403, "each purpose needs its own receipt");
 
@@ -60,8 +60,17 @@ try {
   assert.ok(sqlite.prepare("SELECT withdrawn_at FROM consents WHERE uid=?").get(uid).withdrawn_at >= now, "withdrawal is recorded, not deleted");
   assert.equal((await clean()).status, 403, "withdrawing consent stops the route again");
   assert.equal(aiCalls, 1);
+  const restored = await post("/v1/me/consent", { purpose: "merchant_tidy", version: 1, granted: true, ifMissing: true });
+  assert.equal(restored.status, 403, "a repair request cannot replace the withdrawal");
+  assert.match(await restored.text(), /consent_required/);
+  const noReceipt = { purpose: "ai_budget", version: 1 };
+  assert.equal((await post("/v1/me/consent", { ...noReceipt, granted: false })).status, 200);
+  assert.equal((await post("/v1/me/consent", { ...noReceipt, granted: true, ifMissing: true })).status, 403, "withdrawing before the first receipt leaves a block");
 
   const { AI_CONSENT_REQUIRED: _flag, ...unenforced } = env;
-  assert.equal((await clean(unenforced)).status, 200, "until enforcement is switched on, older clients keep working");
+  assert.equal((await clean(unenforced)).status, 403, "known withdrawals apply during the rollout");
+  assert.equal((await post("/v1/import/match", { items: [] }, unenforced)).status, 400, "a missing receipt still allows older clients through to validation");
+  assert.equal((await post("/v1/me/consent", { purpose: "merchant_tidy", version: 1, granted: true })).status, 200);
+  assert.equal((await clean()).status, 200, "a fresh grant permits the operation again");
   console.log("Consent route: receipts per purpose and version, 403 without one, withdrawal, enforcement flag passed");
 } finally { delete crypto.subtle.timingSafeEqual; sqlite.close(); }

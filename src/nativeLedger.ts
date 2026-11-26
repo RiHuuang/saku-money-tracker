@@ -1,7 +1,6 @@
-import { CapacitorSQLite, SQLiteConnection, type SQLiteDBConnection } from "@capacitor-community/sqlite";
+import type { SQLiteDBConnection } from "@capacitor-community/sqlite";
 import { type Data, emptyData, validateData } from "./domain";
 
-const sqlite = new SQLiteConnection(CapacitorSQLite);
 let connection: Promise<SQLiteDBConnection> | undefined;
 let pending: Promise<unknown> = Promise.resolve();
 
@@ -13,6 +12,8 @@ function exclusive<T>(work: () => Promise<T>): Promise<T> {
 
 async function database() {
   connection ||= (async () => {
+    const { CapacitorSQLite, SQLiteConnection } = await import("@capacitor-community/sqlite");
+    const sqlite = new SQLiteConnection(CapacitorSQLite);
     // A WebView reload keeps the native connection but empties the JS registry; reconcile
     // them first or createConnection fails with "Connection saku-ledger already exists".
     await sqlite.checkConnectionsConsistency().catch(() => undefined);

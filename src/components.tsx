@@ -26,7 +26,13 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { compact, groupDigits, isIncome, isSpending, longDate, money, personalAmount, validDate, type Pocket, type Transaction } from "./domain";
+import { compact, groupDigits, isIncome, isSpending, longDate, money, personalAmount, validDate, type Data, type Pocket, type Transaction } from "./domain";
+
+// An account's position in the account list keeps its colour stable as balances change.
+export const accountColor = (data: Data, account: string) => {
+  const index = data.accounts.indexOf(account);
+  return index >= 0 && index < 6 ? `var(--account-${index + 1})` : "var(--account-other)";
+};
 
 const icons: Record<string, LucideIcon> = {
   utensils: Utensils,

@@ -4,7 +4,7 @@ import { compareStatementSummary } from "./statementEvidence";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeftRight, ArrowRight, Check, FileImage, FileText, Link2, LockKeyhole, RotateCcw, Sparkles, Unlink, Upload, X } from "lucide-react";
 import { compareImportNames, extractImportPage } from "./cloud";
-import { withConsent } from "./consent";
+import { needsConsent, withConsent } from "./consent";
 import { accountForBank, bankById, bankOfAccount, detectBank, mentionsAccount } from "../worker/banks.js";
 import { analyzeStatement, applyVerdict, balanceMismatch, type Verdict } from "./statementMatch";
 import { parseStatementPage, statementTotals, statementCurrency } from "./statementLines";
@@ -202,8 +202,9 @@ export default function CatchUp({ data, month, userId, commit, busy, notify, sta
     // Read proven text locally first; ask for cloud consent only at an AI page.
     void extract();
   }
-  async function extract(consentGiven = consented) {
+  async function extract(freshConsent = false) {
     if (!draftRef.current || !userId || processingRef.current || savingRef.current) return;
+    const consentGiven = consented || freshConsent;
     const draftId = draftRef.current.id;
     const sources = draftRef.current.sources;
     processingRef.current = true; cancelled.current = false; setProcessing(true); setInfo("");
@@ -255,7 +256,9 @@ export default function CatchUp({ data, month, userId, commit, busy, notify, sta
           if (local) read = { rows: local.rows, bank };
           else {
             if (!consentGiven) { setConsentAsk(true); throw new Error(t("cloudPageConsentNeeded")); }
-            read = await withConsent(userId, "ai_import", () => extractImportPage(userId, { readingMode: "transactions", month: reviewMonth, source: bank || bankOfAccount(account || known.account) || "auto", ...page.content }));
+            const grant = freshConsent;
+            freshConsent = false;
+            read = await withConsent(userId, "ai_import", () => extractImportPage(userId, { readingMode: "transactions", month: reviewMonth, source: bank || bankOfAccount(account || known.account) || "auto", ...page.content }), grant);
           }
           // A pause requested during inference still keeps the completed page.
           if (draftRef.current?.id !== draftId || draftRef.current.owner !== owner) break;
@@ -283,7 +286,9 @@ export default function CatchUp({ data, month, userId, commit, busy, notify, sta
         }
       }, async (source, error) => {
         if (error instanceof LocalDraftWriteError) throw error;
-        const message = error instanceof Error ? error.message === "not_bca" ? t("bcaOnly") : error.message === "unsupported_bank" ? t("bankUnsupported") : error.message : t("processFileFailed");
+        const consentRequired = needsConsent(error);
+        if (consentRequired) { setConsented(false); setConsentAsk(true); }
+        const message = consentRequired ? t("cloudPageConsentNeeded") : error instanceof Error ? error.message === "not_bca" ? t("bcaOnly") : error.message === "unsupported_bank" ? t("bankUnsupported") : error.message : t("processFileFailed");
         const latest = draftRef.current;
         if (latest?.id === draftId) await save({ ...latest, sources: latest.sources.map((item) => item.id === source.id ? { ...item, error: message.slice(0, 180) } : item) });
         return ![401, 403, 429, 503].includes(Number((error as { status?: number })?.status));
@@ -505,8 +510,8 @@ export default function CatchUp({ data, month, userId, commit, busy, notify, sta
     if (!items.length) return;
     setComparing(true);
     try {
-      // The user tapped to ask AI, which is the consent; its receipt is recorded once.
-      const picks = await withConsent(userId, "ai_import", () => compareImportNames(userId, items));
+      // The user tapped to ask AI to compare these names.
+      const picks = await withConsent(userId, "ai_import", () => compareImportNames(userId, items), true);
       const hints = Object.fromEntries(picks.filter((pick) => pick.candidateId !== "none").map((pick) => [pick.id, { aiPick: pick.candidateId }]));
       await patchRows(hints);
       setInfo(Object.keys(hints).length ? t("compareDone", { count: Object.keys(hints).length }) : t("compareNothing"));

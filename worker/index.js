@@ -12,7 +12,7 @@ import { aiImportAvailable, answerBank, importMessages, importVerificationMessag
 import { bcaCheckMessages, bcaMessages, jakartaToday, looksLikeBcaStatement, mergeBcaReads, parseBcaAnswer } from "./import-bca.js";
 import { withSecurityHeaders } from "./security-headers.js";
 import { CSP_REPORT_TABLE, cspDirectives } from "./csp-report.js";
-import { CONSENT_TABLE, consentPurposeFor, hasConsent, recordConsent, validateConsentInput } from "./consent.js";
+import { CONSENT_TABLE, consentPurposeFor, consentStatus, recordConsent, validateConsentInput } from "./consent.js";
 export { UserLiveUpdates } from "./live.js";
 
 let jwks;
@@ -650,9 +650,13 @@ async function route(request, env) {
   if (!user) throw fault(404, "Account not found");
   if (user.deleting && !(request.method === "DELETE" && path === "/v1/me")) throw fault(410, "Account deletion is in progress");
   if (env.WRITE_ENABLED !== "true" && ((request.method === "PUT" && (path === "/v1/me" || path.startsWith("/v2/"))) || (request.method === "DELETE" && path === "/v1/me") || (request.method === "POST" && (path === "/v1/auth/google/drive" || path.startsWith("/v2/"))))) throw fault(503, "Cloud writes are paused for migration");
-  // Cloud AI runs only with a consent receipt (master plan 1B). Enforced once every supported client records one.
+  // Withdrawals always apply. Require receipts from every client after the rollout.
   const consentPurpose = request.method === "POST" ? consentPurposeFor(path) : null;
-  if (consentPurpose && env.AI_CONSENT_REQUIRED === "true" && !(await hasConsent(env.DB, auth.uid, consentPurpose))) throw fault(403, "consent_required");
+  if (consentPurpose) {
+    const status = await consentStatus(env.DB, auth.uid, consentPurpose);
+    if (status === "required") throw fault(403, "consent_required");
+    if (status === "missing" && env.AI_CONSENT_REQUIRED === "true") throw fault(403, "consent_missing");
+  }
   if (request.method === "POST" && path === "/v1/merchants/clean") {
     if (expectedUid !== auth.uid) throw fault(403, "Account identity is required");
     if (!aiImportAvailable(env)) throw fault(503, "AI name cleaning is unavailable");
@@ -807,7 +811,9 @@ async function route(request, env) {
     let input;
     try { input = validateConsentInput(await readBody(request)); }
     catch (error) { throw fault(400, error.message); }
-    return reply({ consent: await recordConsent(env.DB, auth.uid, input) }, 200, cors);
+    const consent = await recordConsent(env.DB, auth.uid, input);
+    if (!consent) throw fault(403, "consent_required");
+    return reply({ consent }, 200, cors);
   }
   if (request.method === "POST" && path === "/v1/me/agreement") {
     const input = await readBody(request);

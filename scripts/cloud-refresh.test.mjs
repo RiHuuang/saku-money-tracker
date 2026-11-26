@@ -6,11 +6,13 @@ const bundle = await build({
   entryPoints: ["src/cloud.ts"], bundle: true, platform: "node", format: "esm", write: false,
   define: { "import.meta.env.VITE_SAKU_API_URL": JSON.stringify("https://api.example.invalid") },
   plugins: [{ name: "native-session-fixture", setup(builder) {
-    builder.onResolve({ filter: /^@capacitor\/(core|preferences)$|^\.\/(homeWidget|nativeLedger)$/ }, ({ path }) => ({ path, namespace: "fixture" }));
+    builder.onResolve({ filter: /^@capacitor\/(app|core|preferences)$|^\.\/(homeWidget|nativeLedger)$/ }, ({ path }) => ({ path, namespace: "fixture" }));
     builder.onLoad({ filter: /.*/, namespace: "fixture" }, ({ path }) => ({ contents: path === "@capacitor/core"
       ? "export const Capacitor={isNativePlatform:()=>true}; export const registerPlugin=()=>globalThis.sakuSessionFixture.plugin;"
       : path === "@capacitor/preferences"
         ? "export const Preferences=globalThis.sakuSessionFixture.preferences;"
+      : path === "@capacitor/app"
+        ? "export const App={getInfo:async()=>({build:'42'})};"
       : path === "./nativeLedger"
         ? "export const acknowledgeNativeLedger=async()=>true; export const loadNativeSyncBase=async()=>null; export const saveNativeSyncBase=async()=>{};"
         : "export const refreshHomeWidgets=async()=>{};" }));
@@ -28,6 +30,7 @@ globalThis.sakuSessionFixture = {
 };
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (url, options = {}) => {
+  assert.equal(new Headers(options.headers).get("x-saku-app-build"), "42");
   if (url.endsWith("/v1/auth/refresh")) {
     refreshCount++;
     await new Promise(setImmediate);
@@ -127,6 +130,7 @@ try {
   globalThis.fetch = async (url, options) => {
     const pathname = new URL(url).pathname;
     loginCalls.push(pathname);
+    assert.equal(new Headers(options.headers).get("x-saku-app-build"), "42");
     assert.equal(saveCount, savedBeforeLogin, "an unfinished login must not persist a session");
     if (pathname === "/v1/auth/google") {
       assert.equal(JSON.parse(options.body).bounded, true);

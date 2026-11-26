@@ -50,8 +50,8 @@ try {
   assert.match(calls[0].messages[0].content, /Bank Jago account history/, "the bank's own conventions reach the prompt");
   assert.match(calls[1].messages[0].content, /Bank Jago account history/);
   const bcaInput = { kind: "text", source: "auto", bank: "bca", month: "2026-10", text: "PT BANK CENTRAL ASIA Tbk" };
-  assert.match(importMessages(bcaInput)[0].content, /Attach that continuation/);
-  assert.doesNotMatch(importMessages({ ...bcaInput, source: "bca" })[0].content, /Attach that continuation/, "older BCA clients retain their prompt");
+  assert.match(importMessages(bcaInput)[0].content, /use it for cleanName on the same row/);
+  assert.doesNotMatch(importMessages({ ...bcaInput, source: "bca" })[0].content, /use it for cleanName on the same row/, "older BCA clients retain their prompt");
   calls = [];
   response = await post("/v1/import/extract", { kind: "text", month: "2026-10", source: "auto", text: "PT Bank Neo Commerce Tbk\n10/10/2026 Synthetic cafe 28.000" });
   assert.equal(response.status, 422);
