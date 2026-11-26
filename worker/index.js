@@ -707,15 +707,15 @@ async function route(request, env) {
       const read = { ...input, ...(bank ? { bank } : {}) };
       try {
         const firstAnswer = first ? undefined : await runPass(importMessages(read));
-        const firstRows = first?.rows || parseImportAnswer(firstAnswer, input.kind, input.month, sourceText);
+        const firstRows = first?.rows || parseImportAnswer(firstAnswer, input.kind, input.month, sourceText, bank);
         const firstSummary = first ? first.summary : parseImportSummary(firstAnswer);
         if (input.readingMode === "transactions" && firstSummary) throw new Error("A summary cannot replace transaction details");
         const verifiedAnswer = await runPass(importVerificationMessages(read, firstRows));
-        const verifiedRows = parseImportAnswer(verifiedAnswer, input.kind, input.month, sourceText);
+        const verifiedRows = parseImportAnswer(verifiedAnswer, input.kind, input.month, sourceText, bank);
         const summary = parseImportSummary(verifiedAnswer);
         if (input.readingMode === "transactions" && summary) throw new Error("A summary cannot replace transaction details");
         if (JSON.stringify(firstSummary) !== JSON.stringify(summary)) throw new Error("Summary totals disagreed between reads; retry this source");
-        return reply({ rows: summary ? [] : mergeImportPasses(firstRows, verifiedRows), ...(bank ? { bank } : {}), ...(summary ? { summary } : {}) }, 200, cors);
+        return reply({ rows: summary ? [] : mergeImportPasses(firstRows, verifiedRows, bank), ...(bank ? { bank } : {}), ...(summary ? { summary } : {}) }, 200, cors);
       } catch (error) { unreadable(error); }
     };
     // 2.4.0 clients ask for BCA only.
@@ -740,7 +740,7 @@ async function route(request, env) {
     if (!bank) throw fault(422, "unsupported_bank");
     if (bank === "bca") return readBcaImage("bca");
     let firstRows;
-    try { firstRows = parseImportAnswer(answer, input.kind, input.month, ""); }
+    try { firstRows = parseImportAnswer(answer, input.kind, input.month, "", bank); }
     catch (error) { unreadable(error); }
     return general(bank, { rows: firstRows, summary: parseImportSummary(answer) });
   }

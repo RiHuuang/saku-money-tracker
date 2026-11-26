@@ -61,6 +61,17 @@ assert.equal(screenshotRow("Kemarin 05 Sep 2025").date, "2025-09-05", "printed g
 assert.equal(screenshotRow("").date, "", "an image row without a full printed date waits for review");
 assert.equal(screenshotRow("Kemarin").date, "", "relative labels alone are not calendar evidence");
 assert.equal(parseImportAnswer({ response: JSON.stringify({ rows: [{ date: "2026-10-13", dateEvidence: "13 Oct", name: "Fabricated screenshot purchase", amount: 28000, direction: "expense", activity: "purchase" }] }) }, "image", "2026-10")[0].date, "", "screenshot dates need a printed year even when the selected month matches");
+const scannedRows = (statementPeriod, bank = "mandiri", dateEvidence = "17/12") => parseImportAnswer({ response: JSON.stringify({ statementPeriod, rows: [
+  { name: "Saldo Pemindahan", amount: 0, dateEvidence: "16/12" },
+  { name: "Synthetic transfer", amount: 28000, date: "2026-12-17", dateEvidence, direction: "income" },
+] }) }, "image", "2026-12", "", bank);
+const statementPeriod = { from: "2019-12-01", to: "2019-12-31" };
+assert.deepEqual(scannedRows(statementPeriod).map(row => row.date), ["2019-12-17"], "the printed period supplies the year and a zero-amount carried balance is excluded");
+assert.equal(scannedRows({ ...statementPeriod, to: "2019-12-15" })[0].date, "", "a partial date outside the printed period waits for review");
+assert.equal(scannedRows({ ...statementPeriod, from: "2019-11-31" })[0].date, "", "an invalid period never supplies a year");
+assert.equal(scannedRows(statementPeriod, "mandiri", "7/12 17/12")[0].date, "", "ambiguous evidence containing two dates waits for review");
+assert.equal(scannedRows(statementPeriod, "bni").at(-1).date, "", "other screenshot readers keep the full-date rule");
+assert.equal(mergeImportPasses(scannedRows(statementPeriod), scannedRows(undefined), "mandiri")[0].date, "2019-12-17", "a second read of the same date cell can retain the year from the first read's printed period");
 assert.equal(parseImportAnswer({ response: JSON.stringify({ rows: [{ date: "2026-10-14", dateEvidence: "Posting date 14 Oct 2026", name: "Fabricated card purchase", amount: 28000, direction: "expense", activity: "purchase" }] }) })[0].date, "", "posting-only evidence cannot validate a text statement date");
 const textRow = (dateEvidence, date = "2025-10-13") => parseImportAnswer({ response: JSON.stringify({ rows: [{ date, dateEvidence, name: "Fabricated text-PDF purchase", amount: 28000, direction: "expense", activity: "purchase" }] }) }, "text", "2026-10")[0];
 assert.equal(textRow("13 Oct").date, "2026-10-13", "printed day and month use the selected review year");

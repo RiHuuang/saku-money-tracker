@@ -39,7 +39,10 @@ export function importMessages(input) {
     { type: "image_url", image_url: { url: input.image, detail: "high" } },
   ];
   const modeRules = input.readingMode === "transactions" ? " The user selected TRANSACTION DETAILS. Extract dated individual monetary rows only. A monthly heading and its aggregate outgoing figure above an activity list are not a Statement Summary. Never return a summary field in this mode. A totals-only document has rows:[]; do not invent individual transactions from its totals." : input.readingMode === "summary" ? " The user selected SUMMARY TOTALS ONLY. Return summary totals and rows:[], never individual transactions." : "";
-  return [{ role: "system", content: rules + modeRules }, { role: "user", content }];
+  const mandiriScan = input.kind === "image" && ["mandiri", "auto"].includes(input.bank || input.source)
+    ? 'Printed Bank Mandiri Giro statement with Periode and Val.Date: the response shape is {"statementPeriod":{"from":"YYYY-MM-DD","to":"YYYY-MM-DD"},"rows":[...]}. Read the printed period first, before the rows. Include statementPeriod when both endpoints are visible. For each transaction, dateEvidence is one printed date. Use the transaction date when readable. If that column is clipped or unreadable, copy the fully visible value date alone. Do not join the columns or append the year to dateEvidence. Saldo Pemindahan and other opening or closing balances are not transactions. D after the amount means debit. Without a flag, compare the current and previous running balances. An increase is income and a decrease is expense. Commas are thousands separators and a dot separates sen in this format. Round the amount to the nearest whole rupiah. '
+    : "";
+  return [{ role: "system", content: mandiriScan + rules + modeRules }, { role: "user", content }];
 }
 
 // Each bank's own conventions for the prompt. Kept here, not in banks.js, so the app never bundles prompt text.
@@ -179,7 +182,13 @@ export function parseImportSummary(answer) {
   return { from: value.from, to: value.to, incoming: value.incoming, outgoing: value.outgoing, ...(Object.keys(categories).length ? { categories } : {}) };
 }
 
-export function parseImportAnswer(answer, kind = "text", reviewMonth = "", sourceText = "") {
+function mandiriStatementPeriod(value) {
+  const { from, to } = value ?? {};
+  const validDate = (date) => typeof date === "string" && date.length === 10 && dateFromPrintedEvidence(date) === date;
+  return validDate(from) && validDate(to) && from <= to && from.slice(0, 7) === to.slice(0, 7) ? { from, to } : null;
+}
+
+export function parseImportAnswer(answer, kind = "text", reviewMonth = "", sourceText = "", bank = "") {
   const choice = answer?.choices?.[0];
   if (choice?.finish_reason === "length") throw new Error("AI response was cut off; split this page and retry");
   const raw = choice?.message?.content ?? answer?.response;
@@ -188,11 +197,20 @@ export function parseImportAnswer(answer, kind = "text", reviewMonth = "", sourc
   try { parsed = JSON.parse(raw); } catch { throw new Error("AI returned incomplete JSON; retry this page"); }
   if (!parsed || !Array.isArray(parsed.rows) || parsed.rows.length > 100) throw new Error("AI returned an invalid transaction list");
   if (parsed.summary != null) { parseImportSummary(answer); return []; }
-  return parsed.rows.filter((row) => !(row && /^(?:connect to|hubungkan ke)\s+/i.test(String(row.name || "")) && !wholeRupiah(row.amount))).map((row) => {
+  const mandiriScan = kind === "image" && bank === "mandiri";
+  const period = mandiriScan ? mandiriStatementPeriod(parsed.statementPeriod) : null;
+  return parsed.rows.filter((row) => !(row && !wholeRupiah(row.amount) && (
+    /^(?:connect to|hubungkan ke)\s+/i.test(String(row.name || "")) ||
+    (mandiriScan && /^saldo pemindahan$/i.test(String(row.name || "").trim()))
+  ))).map((row) => {
     if (!row || typeof row !== "object") throw new Error("AI returned an invalid transaction");
     const dateEvidence = typeof row.dateEvidence === "string" ? row.dateEvidence.trim().slice(0, 80) : "";
     const printedDate = dateFromPrintedEvidence(dateEvidence, kind === "text" ? reviewMonth : "");
     let date = kind === "text" && sourceText && !printedDateAppearsInText(dateEvidence, sourceText) ? "" : printedDate;
+    if (!date && period && /^\d{1,2}\/\d{1,2}$/.test(dateEvidence)) {
+      const dated = dateFromPrintedEvidence(dateEvidence, period.from.slice(0, 7));
+      if (dated >= period.from && dated <= period.to) date = dated;
+    }
     const description = typeof row.name === "string" ? row.name.trim().slice(0, 100) : "";
     const transfer = kind === "text" ? printedBcaTransfer(sourceText, dateEvidence, description) : null;
     const name = transfer?.name || description;
@@ -231,7 +249,7 @@ const comparisonText = (value) => String(value || "").toLocaleLowerCase("id-ID")
 const comparisonKey = (row) => JSON.stringify([comparisonText(row.dateEvidence || row.date), comparisonText(row.name)]);
 // Passes may tidy the same merchant differently, so cleanName never decides whether two rows agree.
 const exactText = ({ cleanName: _, ...row }) => JSON.stringify(row);
-export function mergeImportPasses(firstRows, verifiedRows) {
+export function mergeImportPasses(firstRows, verifiedRows, bank = "") {
   const remaining = verifiedRows.map((row, index) => ({ row, index, used: false }));
   const merged = firstRows.map((first) => {
     const key = comparisonKey(first);
@@ -239,7 +257,9 @@ export function mergeImportPasses(firstRows, verifiedRows) {
     const corrected = exact || remaining.find((candidate) => !candidate.used && key !== '["",""]' && comparisonKey(candidate.row) === key);
     if (corrected) {
       corrected.used = true;
-      return corrected.row;
+      return bank === "mandiri" && !corrected.row.date && first.date && first.dateEvidence === corrected.row.dateEvidence
+        ? { ...corrected.row, date: first.date }
+        : corrected.row;
     }
     return { ...first, direction: "unknown", activity: "unknown" };
   });
