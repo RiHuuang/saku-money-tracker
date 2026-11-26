@@ -226,11 +226,12 @@ export default function App() {
   const [plansTab, setPlansTab] = useState<"cards" | "bills">("cards");
   setActiveLanguage(languagePreference);
   const [viewHistory, setViewHistory] = useState<View[]>([]);
+  const previousView = viewHistory[viewHistory.length - 1];
   const [selectedPocketId, setSelectedPocketId] = useState<string | null>(null);
   const [pocketReturnView, setPocketReturnView] = useState<View>("pockets");
   const [pocketAllHistory, setPocketAllHistory] = useState(false);
   const saving = useRef(false);
-  const edit = editStack.at(-1) ?? null;
+  const edit = editStack[editStack.length - 1] ?? null;
   const setEdit = (next: Edit) => setEditStack((stack) => next ? pushSheet(stack, next) : popSheet(stack));
   const widgetRevision = useRef(0);
   const pendingSync = useRef<Data | null>(null);
@@ -836,7 +837,7 @@ export default function App() {
           {selectedAccount ? <AccountActivity data={data} account={selectedAccount} month={month} onMonthChange={setMonth} onBack={() => setSelectedAccount("")} onRename={() => setEditingAccount(selectedAccount)} onAdd={() => setEdit({ type: "transaction", account: selectedAccount })} onTransfer={() => setEdit({ type: "account_transfer", account: selectedAccount })} onAdjust={() => setEdit({ type: "balance_adjustment", account: selectedAccount })} onEdit={openTransaction} /> : <>
           <section className="page-heading">
             <div>
-              {moreViews.includes(view) && view !== "more" && <button className="back-to-more" onClick={backView}><ChevronLeft size={17} /> {t(viewHistory.at(-1) === "more" ? "more" : viewHistory.at(-1) === "overview" ? "home" : viewHistory.at(-1) === "pockets" ? "pockets" : "more")}</button>}
+              {moreViews.includes(view) && view !== "more" && <button className="back-to-more" onClick={backView}><ChevronLeft size={17} /> {t(previousView === "more" ? "more" : previousView === "overview" ? "home" : previousView === "pockets" ? "pockets" : "more")}</button>}
               {selectedPocket && view === "pockets" && <button className="back-to-more" onClick={closePocket}><ChevronLeft size={17} /> {t(pocketReturnView === "pockets" ? "allPockets" : pocketReturnView === "insights" ? "insights" : "home")}</button>}
               <p>{selectedPocket && view === "pockets" ? t("pocketActivity") : titles[view][0]}</p>
               <h1>{selectedPocket && view === "pockets" ? selectedPocket.name : titles[view][1]}{selectedPocket && view === "pockets" && <button type="button" className="pocket-heading-edit" aria-label={t("editPocket")} onClick={() => setEdit({ type: "pocket", value: selectedPocket })}><PencilLine size={17} /></button>}</h1>

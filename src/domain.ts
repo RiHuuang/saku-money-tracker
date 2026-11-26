@@ -111,7 +111,14 @@ export const ICONS = [
   "coffee",
   "gift",
 ];
-export const uid = () => crypto.randomUUID();
+export function uid(): string {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 export const daysAgo = (days: number) => {
   const d = new Date();
   d.setDate(d.getDate() - days);
@@ -181,7 +188,7 @@ export function shiftDate(date: string, delta: number) {
 const realEntry = (t: Transaction) => t.kind !== "opening_balance" && !t.recurringRuleId;
 export function catchUpGap(data: Data, todayISO: string, checkedDays = data.checkedDays) {
   const known = data.transactions.filter((t) => t.date <= todayISO);
-  const last = [...known.filter(realEntry).map((t) => t.date), ...checkedDays.filter((d) => d <= todayISO)].sort().at(-1) || known.map((t) => t.date).sort().at(-1);
+  const last = [...known.filter(realEntry).map((t) => t.date), ...checkedDays.filter((d) => d <= todayISO)].sort().slice(-1)[0] || known.map((t) => t.date).sort().slice(-1)[0];
   if (!last) return [];
   const days: string[] = [];
   for (let day = todayISO; day > last && days.length < 14; day = shiftDate(day, -1)) days.unshift(day);
@@ -733,7 +740,7 @@ export function receiptSuggestion(text: string) {
   const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   const totalLines = lines.filter((line) => /^(?:grand\s+total|total(?:\s+bayar)?|jumlah(?:\s+bayar)?|tagihan|amount\s+due)\b/i.test(line));
   const values = totalLines.flatMap((line) => {
-    const match = line.match(/(?:Rp\.?\s*)?\d[\d.,]*/g)?.at(-1);
+    const match = line.match(/(?:Rp\.?\s*)?\d[\d.,]*/g)?.slice(-1)[0];
     if (!match) return [];
     const formats = /^\d{1,3}(?:,\d{3})+$/.test(match) ? ["en", "id"] as const : ["id", "en"] as const;
     for (const format of formats) {
@@ -741,7 +748,7 @@ export function receiptSuggestion(text: string) {
     }
     return [];
   });
-  return { amount: values.at(-1) || null, merchant: lines.find((line) => /[A-Za-z]/.test(line) && !/^(?:total|jumlah|tanggal|date|receipt|struk)/i.test(line))?.slice(0, 100) || "" };
+  return { amount: values.slice(-1)[0] || null, merchant: lines.find((line) => /[A-Za-z]/.test(line) && !/^(?:total|jumlah|tanggal|date|receipt|struk)/i.test(line))?.slice(0, 100) || "" };
 }
 export function bankRows(s: Statement): BankRow[] {
   return s.raw.map((r, i) => {

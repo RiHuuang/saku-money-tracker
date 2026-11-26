@@ -1,6 +1,7 @@
-// The legacy build carries polyfills for older Android System WebViews (e.g. no global Iterator).
+import "./pdfCompat";
+// The legacy build supplies other polyfills, including Iterator.
 import { getDocument, GlobalWorkerOptions, OPS } from "pdfjs-dist/legacy/build/pdf.mjs";
-import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
+import workerUrl from "./importPdfWorker.js?worker&url";
 import { pageLines, parseBcaStatement, parseSeaBankStatement, parseBcaCardStatement, parseGoPayStatement, parseJagoStatement, parseStatementPage, type PageResult, type TextPiece } from "./statementLines";
 
 GlobalWorkerOptions.workerSrc = workerUrl;

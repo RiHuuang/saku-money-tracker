@@ -25,7 +25,7 @@ export function pageLines(items: readonly TextPiece[]): string[] {
   const lines: { y: number; reach: number; parts: TextPiece[] }[] = [];
   const level = items.filter(({ transform: [a, b] }) => Math.abs(b) <= Math.abs(a) * 0.05);
   for (const item of level.sort((p, q) => q.transform[5] - p.transform[5])) {
-    const line = lines.at(-1);
+    const line = lines[lines.length - 1];
     const reach = Math.max(2, Math.abs(item.transform[3]) / 2);
     if (line && line.y - item.transform[5] <= Math.min(line.reach, reach)) line.parts.push(item);
     else lines.push({ y: item.transform[5], reach, parts: [item] });
@@ -131,7 +131,7 @@ export function statementTotals(text: string): StatementTotals {
     const kind = OPENING.test(line) ? "opening" : CLOSING.test(line) ? "closing" : "";
     if (!kind) continue;
     const words = line.trim().split(/\s+/);
-    const money = words.map(moneyToken).filter((value): value is NonNullable<typeof value> => !!value).at(-1);
+    const money = words.map(moneyToken).filter((value): value is NonNullable<typeof value> => !!value).slice(-1)[0];
     if (!money) continue;
     const rupiah = Math.round((money.sign === -1 ? -money.sen : money.sen) / 100);
     if (kind === "opening" && totals.opening === undefined) totals.opening = rupiah;
@@ -171,7 +171,7 @@ function parseBalancePage(text: string, reviewMonth: string, carry?: number): Pa
       // The final BCA page repeats the document's opening in its summary.
       // Its closing is still checked below against the carried running balance.
       if (rows.length && /^SALDO AWAL\s*:/i.test(line)) continue;
-      const money = line.split(" ").map(moneyToken).filter(Boolean).at(-1);
+      const money = line.split(" ").map(moneyToken).filter(Boolean).slice(-1)[0];
       // No amount: a column title ("… Saldo Akhir"), not a balance. Rows still need a proven opening.
       if (!money) continue;
       const value = money.sign === -1 ? -money.sen : money.sen;
@@ -180,7 +180,7 @@ function parseBalancePage(text: string, reviewMonth: string, carry?: number): Pa
       continue;
     }
     if (CLOSING.test(line)) {
-      const money = line.split(" ").map(moneyToken).filter(Boolean).at(-1);
+      const money = line.split(" ").map(moneyToken).filter(Boolean).slice(-1)[0];
       if (!money) continue;
       if (balance === undefined) return null;
       if (balance !== (money.sign === -1 ? -money.sen : money.sen)) return null;
@@ -237,7 +237,7 @@ function parseBalancePage(text: string, reviewMonth: string, carry?: number): Pa
     balance,
     rows: rows.map(({ extra, ...row }) => {
       const name = [row.name, ...extra].join(" ").replace(/\s+/g, " ").trim().slice(0, 100);
-      const description = extra.length ? (/^REKENING TAHAPAN/m.test(text) ? extra.at(-1)! : extra.join(" ")) : row.name;
+      const description = extra.length ? (/^REKENING TAHAPAN/m.test(text) ? extra.slice(-1)[0]! : extra.join(" ")) : row.name;
       const clean = normalizeMerchant(description).slice(0, 60);
       return { ...row, name, cleanName: clean && !/\d{4}/.test(clean) ? clean : "" };
     }),
@@ -252,7 +252,7 @@ function parseBluPage(text: string, month: string): PageResult | null {
   const lines = text.split("\n").map((v) => v.trim());
   const summary = (label: string) => {
     const line = lines.find((v) => v.startsWith(label));
-    return line ? moneyToken(line.split(/\s+/).at(-1)!)?.sen : undefined;
+    return line ? moneyToken(line.split(/\s+/).slice(-1)[0]!)?.sen : undefined;
   };
   const opening = summary("Saldo Awal / Initial Balance"), closing = summary("Saldo Akhir / Ending Balance");
   const incoming = summary("Total Pemasukan / Total Income"), outgoing = summary("Total Pengeluaran / Total Expense");

@@ -9,5 +9,22 @@ export default defineConfig(({ command, mode }) => {
       throw new Error(`${mode === "staging" ? "Staging" : "Production"} build requires VITE_SAKU_API_URL=${required} (received ${apiUrl || "empty"})`);
     }
   }
-  return { plugins: [react()], server: { watch: { ignored: ["**/output/**", "**/.tstexmpl/**", "**/android/**/build/**"] } } };
+  return {
+    plugins: [react()],
+    build: {
+      rollupOptions: {
+        output: {
+          onlyExplicitManualChunks: true,
+          // Load backup encryption with the app so the web backup remains usable after going offline.
+          manualChunks: (id) => id.endsWith("/src/backupCrypto.ts") ? "backupCrypto" : undefined,
+        },
+      },
+    },
+    worker: {
+      format: "es",
+      // PDF.js can import the worker module directly when a dedicated worker is unavailable.
+      plugins: () => [{ name: "preserve-pdf-worker-export", options: (options) => ({ ...options, preserveEntrySignatures: "strict" }) }],
+    },
+    server: { watch: { ignored: ["**/output/**", "**/.tstexmpl/**", "**/android/**/build/**"] } },
+  };
 });
