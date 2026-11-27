@@ -707,11 +707,11 @@ async function route(request, env) {
       const read = { ...input, ...(bank ? { bank } : {}) };
       try {
         const firstAnswer = first ? undefined : await runPass(importMessages(read));
-        const firstRows = first?.rows || parseImportAnswer(firstAnswer, input.kind, input.month, sourceText, bank);
+        const firstRows = first?.rows || parseImportAnswer(firstAnswer, input.kind, input.month, sourceText, bank, input.pdfPage);
         const firstSummary = first ? first.summary : parseImportSummary(firstAnswer);
         if (input.readingMode === "transactions" && firstSummary) throw new Error("A summary cannot replace transaction details");
         const verifiedAnswer = await runPass(importVerificationMessages(read, firstRows));
-        const verifiedRows = parseImportAnswer(verifiedAnswer, input.kind, input.month, sourceText, bank);
+        const verifiedRows = parseImportAnswer(verifiedAnswer, input.kind, input.month, sourceText, bank, input.pdfPage);
         const summary = parseImportSummary(verifiedAnswer);
         if (input.readingMode === "transactions" && summary) throw new Error("A summary cannot replace transaction details");
         if (JSON.stringify(firstSummary) !== JSON.stringify(summary)) throw new Error("Summary totals disagreed between reads; retry this source");
@@ -721,7 +721,7 @@ async function route(request, env) {
     // 2.4.0 clients ask for BCA only.
     if (input.source === "bca") {
       if (input.kind === "text" && !looksLikeBcaStatement(input.text)) throw fault(422, "not_bca");
-      return input.kind === "image" ? readBcaImage() : general();
+      return input.kind === "image" ? (input.pdfPage ? general("bca") : readBcaImage()) : general();
     }
     if (!input.source) return general();
     // Monthly check (3.0): BCA, Jago, GoPay, SeaBank, DANA and blu by BCA. A text statement names its bank in its
@@ -738,9 +738,9 @@ async function route(request, env) {
     catch (error) { unreadable(error); }
     const bank = answerBank(answer);
     if (!bank) throw fault(422, "unsupported_bank");
-    if (bank === "bca") return readBcaImage("bca");
+    if (bank === "bca" && !input.pdfPage) return readBcaImage("bca");
     let firstRows;
-    try { firstRows = parseImportAnswer(answer, input.kind, input.month, "", bank); }
+    try { firstRows = parseImportAnswer(answer, input.kind, input.month, "", bank, input.pdfPage); }
     catch (error) { unreadable(error); }
     return general(bank, { rows: firstRows, summary: parseImportSummary(answer) });
   }

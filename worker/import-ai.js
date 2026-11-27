@@ -20,7 +20,7 @@ export function validateImportInput(input) {
     return { kind: "text", month: input.month, text: input.text, ...importSource(input.source), ...(input.readingMode ? { readingMode: input.readingMode } : {}) };
   }
   if (typeof input.image !== "string" || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(input.image) || input.image.length > 3_000_000) throw new Error("Choose a JPG, PNG, or WebP image under 2 MB");
-  return { kind: "image", month: input.month, image: input.image, ...importSource(input.source), ...(input.readingMode ? { readingMode: input.readingMode } : {}) };
+  return { kind: "image", month: input.month, image: input.image, ...importSource(input.source), ...(input.readingMode ? { readingMode: input.readingMode } : {}), ...(input.pdfPage === true ? { pdfPage: true } : {}) };
 }
 
 // "bca" keeps the 2.4.0 meaning (BCA only). A bank id is the app's guess from the chosen account; "auto" asks the
@@ -42,7 +42,10 @@ export function importMessages(input) {
   const mandiriScan = input.kind === "image" && ["mandiri", "auto"].includes(input.bank || input.source)
     ? 'Printed Bank Mandiri Giro statement with Periode and Val.Date: the response shape is {"statementPeriod":{"from":"YYYY-MM-DD","to":"YYYY-MM-DD"},"rows":[...]}. Read the printed period first, before the rows. Include statementPeriod when both endpoints are visible. For each transaction, dateEvidence is one printed date. Use the transaction date when readable. If that column is clipped or unreadable, copy the fully visible value date alone. Do not join the columns or append the year to dateEvidence. Saldo Pemindahan and other opening or closing balances are not transactions. D after the amount means debit. Without a flag, compare the current and previous running balances. An increase is income and a decrease is expense. Commas are thousands separators and a dot separates sen in this format. Round the amount to the nearest whole rupiah. '
     : "";
-  return [{ role: "system", content: mandiriScan + rules + modeRules }, { role: "user", content }];
+  const bcaScan = input.pdfPage && ["bca", "auto"].includes(input.bank || input.source)
+    ? 'For a BCA REKENING TAHAPAN PDF, return "statementMonth" with the exact printed Periode month and year, e.g. "FEBRUARI 2024". Leave it empty if not visible. For each transaction, copy the TANGGAL cell exactly as dateEvidence even when it is only DD/MM. Take the amount from MUTASI, ignoring the SALDO and CBG columns. In this table commas group thousands and a dot separates sen. DB in the MUTASI column marks an expense; CR in the description or amount column marks income. Do not emit SALDO AWAL, SALDO AKHIR, or totals as rows. '
+    : "";
+  return [{ role: "system", content: bcaScan + mandiriScan + rules + modeRules }, { role: "user", content }];
 }
 
 // Each bank's own conventions for the prompt. Kept here, not in banks.js, so the app never bundles prompt text.
@@ -188,7 +191,7 @@ function mandiriStatementPeriod(value) {
   return validDate(from) && validDate(to) && from <= to && from.slice(0, 7) === to.slice(0, 7) ? { from, to } : null;
 }
 
-export function parseImportAnswer(answer, kind = "text", reviewMonth = "", sourceText = "", bank = "") {
+export function parseImportAnswer(answer, kind = "text", reviewMonth = "", sourceText = "", bank = "", pdfPage = false) {
   const choice = answer?.choices?.[0];
   if (choice?.finish_reason === "length") throw new Error("AI response was cut off; split this page and retry");
   const raw = choice?.message?.content ?? answer?.response;
@@ -199,13 +202,21 @@ export function parseImportAnswer(answer, kind = "text", reviewMonth = "", sourc
   if (parsed.summary != null) { parseImportSummary(answer); return []; }
   const mandiriScan = kind === "image" && bank === "mandiri";
   const period = mandiriScan ? mandiriStatementPeriod(parsed.statementPeriod) : null;
-  return parsed.rows.filter((row) => !(row && !wholeRupiah(row.amount) && (
-    /^(?:connect to|hubungkan ke)\s+/i.test(String(row.name || "")) ||
-    (mandiriScan && /^saldo pemindahan$/i.test(String(row.name || "").trim()))
-  ))).map((row) => {
+  const bcaScan = kind === "image" && bank === "bca" && pdfPage;
+  const printedMonth = bcaScan && typeof parsed.statementMonth === "string" ? parsed.statementMonth.trim() : "";
+  const bcaMonth = /^[a-z]+ 20\d{2}$/i.test(printedMonth) ? dateFromPrintedEvidence(`1 ${printedMonth}`).slice(0, 7) : "";
+  return parsed.rows.filter((row) => {
+    if (!row) return true; // Let the row validator report malformed data.
+    const name = String(row.name || "").trim();
+    if (bcaScan && /^saldo (?:awal|akhir)\b/i.test(name)) return false;
+    return Boolean(wholeRupiah(row.amount)) || !(
+      /^(?:connect to|hubungkan ke)\s+/i.test(name) || (mandiriScan && /^saldo pemindahan$/i.test(name))
+    );
+  }).map((row) => {
     if (!row || typeof row !== "object") throw new Error("AI returned an invalid transaction");
     const dateEvidence = typeof row.dateEvidence === "string" ? row.dateEvidence.trim().slice(0, 80) : "";
-    const printedDate = dateFromPrintedEvidence(dateEvidence, kind === "text" ? reviewMonth : "");
+    const partialBcaDate = bcaMonth && /^\d{1,2}\/\d{1,2}$/.test(dateEvidence) ? bcaMonth : "";
+    const printedDate = dateFromPrintedEvidence(dateEvidence, kind === "text" ? reviewMonth : partialBcaDate);
     let date = kind === "text" && sourceText && !printedDateAppearsInText(dateEvidence, sourceText) ? "" : printedDate;
     if (!date && period && /^\d{1,2}\/\d{1,2}$/.test(dateEvidence)) {
       const dated = dateFromPrintedEvidence(dateEvidence, period.from.slice(0, 7));

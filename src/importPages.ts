@@ -5,7 +5,7 @@ import workerUrl from "./importPdfWorker.js?worker&url";
 import { pageLines, parseBcaStatement, parseSeaBankStatement, parseBcaCardStatement, parseGoPayStatement, parseJagoStatement, parseStatementPage, type PageResult, type TextPiece } from "./statementLines";
 
 GlobalWorkerOptions.workerSrc = workerUrl;
-export type ImportPage = { kind: "text"; text: string; reading?: PageResult } | { kind: "image"; image: string };
+export type ImportPage = { kind: "text"; text: string; reading?: PageResult } | { kind: "image"; image: string; pdfPage?: true };
 const rasterOps = new Set([
   OPS.paintImageXObject, OPS.paintImageXObjectRepeat,
   OPS.paintInlineImageXObject, OPS.paintInlineImageXObjectGroup,
@@ -41,7 +41,7 @@ export async function openImportPages(file: File, password = "", reviewMonth = "
     }
   } catch (error) { await task.destroy(); throw error; }
 
-  const pages = (async function* () {
+  const pages = (async function* (): AsyncGenerator<{ number: number; content: ImportPage }> {
     try { for (let n = 1; n <= count; n++) {
       const page = await pdf.getPage(n);
       const text = textCache.get(n) ?? await readText(page);
@@ -66,7 +66,7 @@ export async function openImportPages(file: File, password = "", reviewMonth = "
         await page.render({ canvas, canvasContext: context, viewport }).promise;
         const image = encodeImportImage(canvas);
         canvas.width = canvas.height = 0;
-        yield { number: n, content: { kind: "image" as const, image } };
+        yield { number: n, content: { kind: "image" as const, image, pdfPage: true } };
       }
       page.cleanup();
     } } finally { pdf.cleanup(); await task.destroy(); }

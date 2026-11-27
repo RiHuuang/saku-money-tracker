@@ -89,6 +89,23 @@ try {
   assert.equal(bcaBody.rows[0].amount, 45500);
   assert.equal(calls.length, 3);
 
+  for (const source of ["auto", "bca"]) {
+    calls = [];
+    answer = () => ({ bank: "bca", statementMonth: "FEBRUARI 2024", rows: [
+      { name: "SALDO AWAL", dateEvidence: "01/02", amount: 100000 },
+      { name: "BI-FAST DB", dateEvidence: "02/02", amount: 45500, direction: "expense" },
+    ] });
+    response = await post("/v1/import/extract", { kind: "image", month: "2026-02", source, pdfPage: true, image: "data:image/jpeg;base64,AA==" });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.bank, "bca");
+    assert.deepEqual(result.rows.map(({ date, amount, direction }) => ({ date, amount, direction })), [
+      { date: "2024-02-02", amount: 45500, direction: "expense" },
+    ]);
+    assert.equal(calls.length, 2);
+    assert.ok(calls.every(call => call.messages[0].content.includes("Take the amount from MUTASI")));
+  }
+
   // Name tiebreak: bounded input, small reservation, picks only from the offered candidates.
   assert.throws(() => validateMatchInput({ items: [{ id: "r1", name: "x", date: "2026-10-10", candidates: [{ id: "a", date: "2026-10-10" }] }] }), /2 to 5/);
   const items = [{ id: "r1", name: "TRSF DB BERNADETTA", date: "2026-10-10", candidates: [{ id: "a", name: "trf to ci bebe", note: "", date: "2026-10-10" }, { id: "b", name: "Dimas", note: "", date: "2026-10-10" }] }];
