@@ -12,6 +12,8 @@ export default defineConfig(({ command, mode }) => {
   return {
     plugins: [react()],
     build: {
+      // Keep packaged fonts compatible with the WebView and web font-src 'self' policy.
+      assetsInlineLimit: (filePath) => /\.woff2?$/i.test(filePath) ? false : undefined,
       rollupOptions: {
         output: {
           onlyExplicitManualChunks: true,
