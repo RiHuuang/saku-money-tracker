@@ -4,10 +4,10 @@ import { App as NativeApp } from "@capacitor/app";
 import { BellRing, Pause, Play, Settings } from "lucide-react";
 import type { Data } from "./domain";
 import { notificationCapture, type CaptureStatus } from "./notificationCapture";
-import { loadCleaningOptIn, saveCleaningOptIn } from "./merchantCleaning";
 import { ensureConsentReceipt, grantConsentReceipt, hasConsentReceipt, retryPendingWithdrawals, withdrawConsentReceipt } from "./consent";
 import { ChoiceField, SettingsCard } from "./components";
 import { captureHealth, keepRunningSteps, showKeepRunning } from "./captureHealth";
+import { accountForBank, bankOfAccount } from "../worker/banks.js";
 
 const SLEEP_DONE_KEY = "saku-never-sleeping-confirmed-v1";
 const ago = (at: number, now = Date.now()) => {
@@ -15,17 +15,18 @@ const ago = (at: number, now = Date.now()) => {
   return minutes < 60 ? t("minutesAgo", { count: minutes }) : minutes < 48 * 60 ? t("hoursAgo", { count: Math.round(minutes / 60) }) : t("daysAgoShort", { count: Math.round(minutes / 1440) });
 };
 
-export default function NotificationAccess({ data, userId, notify }: { data: Data; userId?: string; notify: (message: string) => void }) {
-  const [status, setStatus] = useState<CaptureStatus | null>(null), [busy, setBusy] = useState(false), [cleaning, setCleaning] = useState(false);
+export default function NotificationAccess({ data, userId, notify, initialStatus }: { data: Data; userId?: string; notify: (message: string) => void; initialStatus?: CaptureStatus | null }) {
+  const [status, setStatus] = useState<CaptureStatus | null>(initialStatus ?? null), [busy, setBusy] = useState(false);
+  const [cleaningChoice, setCleaningChoice] = useState<{ owner: string; enabled: boolean } | null>(null);
+  const cleaning = !!userId && (cleaningChoice?.owner === userId ? cleaningChoice.enabled : hasConsentReceipt(userId, "merchant_tidy"));
   // Set once the user has been sent to Android's settings, so the restricted-settings line shows only after a failed try.
-  const [askedAccess, setAskedAccess] = useState(false), [appInfoOpened, setAppInfoOpened] = useState(false);
+  const [askedAccess, setAskedAccess] = useState(false);
   // Refs, because refresh also runs from the resume listener registered on mount: it must see the current user,
   // and know a "Turn on" is waiting for Android's toggle so it doesn't withdraw the receipt that tap just sent.
   const userRef = useRef(userId), awaitingAccess = useRef(false);
   // Android can't tell whether Saku is in Samsung's Never sleeping apps, so that step ends with the user's Done.
   const [sleepOpened, setSleepOpened] = useState(false), [sleepConfirmed, setSleepConfirmed] = useState(() => { try { return localStorage.getItem(SLEEP_DONE_KEY) === "1"; } catch { return false; } });
   userRef.current = userId;
-  useEffect(() => { void loadCleaningOptIn().then(setCleaning).catch(() => {}); }, []);
   const refresh = () => notificationCapture.status().then((next) => {
     setStatus(next);
     // A cleared inbox is told once, never silently.
@@ -39,8 +40,9 @@ export default function NotificationAccess({ data, userId, notify }: { data: Dat
     // ensure is free once the server has the choice, and re-sends it if an earlier send failed (offline).
     if (owner && readingNow) void ensureConsentReceipt(owner, "notification_reader").catch(() => { /* Next check. */ });
     else if (owner && stopped && hasConsentReceipt(owner, "notification_reader")) void withdrawConsentReceipt(owner, "notification_reader").catch(() => { /* Next check. */ });
-    // Any other choice not yet on the server (a withdrawal sent while offline) goes out again on every check.
-    else if (owner) void retryPendingWithdrawals(owner);
+    if (owner) void retryPendingWithdrawals(owner).then(() => {
+      if (userRef.current === owner) setCleaningChoice({ owner, enabled: hasConsentReceipt(owner, "merchant_tidy") });
+    });
   }).catch(() => notify(t("notificationStatusUnavailable")));
   useEffect(() => {
     void refresh();
@@ -59,25 +61,28 @@ export default function NotificationAccess({ data, userId, notify }: { data: Dat
   const enabled = status.apps.filter((app) => app.account);
   const reading = status.granted && enabled.length > 0;
   const health = captureHealth(status);
-  const restrictedHelp = !status.granted && (appInfoOpened || askedAccess) && status.sdk !== undefined && status.sdk >= 33;
+  const restrictedHelp = !status.granted && askedAccess && status.directBuild && (status.sdk ?? 0) >= 33;
+  const accountFor = (suggested: string) => {
+    const exact = data.accounts.find((name) => name.toLocaleLowerCase("id-ID") === suggested.toLocaleLowerCase("id-ID"));
+    const bank = bankOfAccount(suggested);
+    return exact || (bank ? accountForBank(data.accounts, bank) : "");
+  };
   // Installed bank apps the user hasn't chosen yet. Nothing is ticked until the user taps the one button that names them.
-  const detected = enabled.length ? [] : status.apps.filter((app) => app.installed && app.packageName !== "com.android.shell");
+  const detected = enabled.length ? [] : status.apps.filter((app) => app.installed && app.packageName !== "com.android.shell" && accountFor(app.suggestedAccount));
   const names = (enabled.length ? enabled : detected).map((app) => app.name).join(", ");
   const turnOn = () => void run(async () => {
     for (const app of detected) await notificationCapture.setApp({ packageName: app.packageName, account: accountFor(app.suggestedAccount) });
     // The tap that names the apps, with the four facts on screen, is the consent (UU PDP); its receipt is kept.
     if (userId) void grantConsentReceipt(userId, "notification_reader").catch(() => { /* Retried on the next tap. */ });
     awaitingAccess.current = true;
-    const result = await notificationCapture.openSettings();
+    await notificationCapture.openSettings();
     setAskedAccess(true);
-    if (result?.opened === "app_info") setAppInfoOpened(true);
   });
-  const accountFor = (suggested: string) => data.accounts.find((name) => name.toLocaleLowerCase("id-ID") === suggested.toLocaleLowerCase("id-ID")) || data.accounts[0];
   const summary = health.state === "check" ? t("stateCheck") : health.state === "off" ? t("stateOff") : health.lastCapturedAt ? `${t("stateOn")} · ${ago(health.lastCapturedAt)}` : t("stateOn");
   // Open by default when it is off or needs a check, so the one Fix tap is visible without searching.
   return <SettingsCard title={t("readBankNotifications")} summary={summary} defaultOpen={health.state !== "on"}><section className="notification-access-section">
     <div className="cloud-heading"><span className="connection-icon"><BellRing size={23} /></span><div><h2>{t("readBankNotifications")}</h2><p>{t("readBankNotificationsBody")}</p></div></div>
-    <p className={`notification-access-status health-${health.state}`} role="status">{!status.granted ? t("notificationAccessOff") : !enabled.length ? t("notificationNoApps") : status.paused ? t("notificationPausedFor", { apps: enabled.map((app) => app.name).join(", ") }) : health.state === "check" ? t("notificationHealthStopped") : health.lastCapturedAt ? t("notificationHealthOn", { ago: ago(health.lastCapturedAt) }) : t("notificationHealthOnNew")}
+    <p className={`notification-access-status health-${health.state}`} role="status">{health.state === "check" ? t("notificationHealthStopped") : !status.granted ? t("notificationAccessOff") : !enabled.length ? t("notificationNoApps") : status.paused ? t("notificationPausedFor", { apps: enabled.map((app) => app.name).join(", ") }) : health.lastCapturedAt ? t("notificationHealthOn", { ago: ago(health.lastCapturedAt) }) : t("notificationHealthOnNew")}
       {health.state === "check" && <button className="button primary" disabled={busy} onClick={() => void run(() => notificationCapture.fix())}>{t("fixReader")}</button>}
       {reading && <button className="text-button" disabled={busy} onClick={() => void run(() => notificationCapture.setPaused({ paused: !status.paused }))}>{status.paused ? <><Play size={14} /> {t("resume")}</> : <><Pause size={14} /> {t("pause")}</>}</button>}</p>
     {health.state === "on" && health.quietDays >= 5 && <p className="cloud-note">{t("notificationHealthQuiet", { days: health.quietDays })}</p>}
@@ -87,11 +92,19 @@ export default function NotificationAccess({ data, userId, notify }: { data: Dat
         ? <p className="cloud-note" key={step}>{t("samsungKeepRunning")} <button className="text-button" onClick={() => void notificationCapture.openKeepRunning({ step }).catch(() => notify(t("changeNotSaved")))}>{t("openSettingsShort")}</button></p>
         : <p className="cloud-note" key={step}>{t("samsungNeverSleep")} <button className="text-button" onClick={() => void notificationCapture.openKeepRunning({ step }).then(() => setSleepOpened(true)).catch(() => notify(t("changeNotSaved")))}>{t("openSettingsShort")}</button>
           {sleepOpened && <button className="text-button" onClick={() => { try { localStorage.setItem(SLEEP_DONE_KEY, "1"); } catch { /* Shown again next time. */ } setSleepConfirmed(true); }}>{t("done")}</button>}</p>)}
-    <div className="notification-apps">{status.apps.map((app) => <div className="notification-app" key={app.packageName}>
-      <label className="checkbox-label"><input type="checkbox" checked={!!app.account} disabled={busy || !app.installed || !data.accounts.length} onChange={(event) => void run(() => notificationCapture.setApp({ packageName: app.packageName, account: event.target.checked ? accountFor(app.suggestedAccount) : "" }))} /> {app.name}{!app.installed && <small> · {t("notInstalled")}</small>}</label>
-      {app.account && <ChoiceField className="notification-app-account" label={t("sakuAccountFor", { app: app.name })} hideLabel value={data.accounts.includes(app.account) ? app.account : ""} disabled={busy} placeholder={t("chooseAnAccount")} onValueChange={(account) => void run(() => notificationCapture.setApp({ packageName: app.packageName, account }))} options={data.accounts.map((name) => ({ value: name, label: name }))} />}
-    </div>)}</div>
-    <label className="switch-row"><span>{t("tidyMerchantNames")}<small id="tidy-names-body" className="switch-help">{t("tidyMerchantNamesBody")}</small></span><input type="checkbox" role="switch" aria-label={t("tidyMerchantNames")} aria-describedby="tidy-names-body" checked={cleaning} onChange={(event) => { const next = event.target.checked; setCleaning(next); void saveCleaningOptIn(next).catch(() => notify(t("changeNotSaved"))); if (userId) void (next ? grantConsentReceipt(userId, "merchant_tidy") : withdrawConsentReceipt(userId, "merchant_tidy")).catch(() => { /* Retried before the next tidy call. */ }); }} /></label>
+    <div className="notification-apps">{status.apps.map((app) => {
+      const suggested = accountFor(app.suggestedAccount);
+      return <div className="notification-app" key={app.packageName}>
+        <label className="checkbox-label"><input type="checkbox" checked={!!app.account} disabled={busy || !app.installed || !data.accounts.length || (!app.account && !suggested)} onChange={(event) => void run(() => notificationCapture.setApp({ packageName: app.packageName, account: event.target.checked ? suggested : "" }))} /> {app.name}{!app.installed && <small> · {t("notInstalled")}</small>}</label>
+        {(app.account || (app.installed && !suggested && data.accounts.length > 0)) && <ChoiceField className="notification-app-account" label={t("sakuAccountFor", { app: app.name })} hideLabel value={data.accounts.includes(app.account) ? app.account : ""} disabled={busy} placeholder={t("chooseAnAccount")} onValueChange={(account) => void run(() => notificationCapture.setApp({ packageName: app.packageName, account }))} options={data.accounts.map((name) => ({ value: name, label: name }))} />}
+      </div>;
+    })}</div>
+    <label className="switch-row"><span>{t("tidyMerchantNames")}<small id="tidy-names-body" className="switch-help">{t("tidyMerchantNamesBody")}</small></span><input type="checkbox" role="switch" aria-label={t("tidyMerchantNames")} aria-describedby="tidy-names-body" checked={cleaning} disabled={!userId} onChange={(event) => {
+      if (!userId) return;
+      const enabled = event.target.checked;
+      setCleaningChoice({ owner: userId, enabled });
+      void (enabled ? grantConsentReceipt(userId, "merchant_tidy") : withdrawConsentReceipt(userId, "merchant_tidy")).catch(() => { /* Retried on the next check. */ });
+    }} /></label>
     {!status.granted && (enabled.length || detected.length) > 0 && <div className="notification-disclosure">
       <p><strong>{t("whatSakuReads")}</strong> {t("whatSakuReadsBody", { apps: names })}</p>
       <p><strong>{t("whatItKeeps")}</strong> {t("whatItKeepsBody")}</p>
@@ -100,8 +113,9 @@ export default function NotificationAccess({ data, userId, notify }: { data: Dat
     </div>}
     <div className="settings-actions">{status.granted
       ? <button className="button secondary" disabled={busy} onClick={() => void notificationCapture.openSettings()}><Settings size={16} />{t("manageNotificationAccess")}</button>
-      : <button className="button primary" disabled={busy || (!enabled.length && !detected.length)} onClick={turnOn}><BellRing size={16} />{t("turnOnReaderFor", { apps: names })}</button>}</div>
-    {!status.granted && !enabled.length && !detected.length && <small className="cloud-note">{t("chooseAppFirst")}</small>}
-    {restrictedHelp && <p className="cloud-note">{t("restrictedSettingsHelp")}</p>}
+      : <button className="button primary" disabled={busy || !names} onClick={turnOn}><BellRing size={16} />{names ? t("turnOnReaderFor", { apps: names }) : t("turnOnReader")}</button>}</div>
+    {!status.granted && !names && <small className="cloud-note">{t(!status.apps.some((app) => app.installed)
+      ? "readerNeedsInstalledApp" : data.accounts.length ? "readerNeedsAccountChoice" : "readerNeedsAccount")}</small>}
+    {restrictedHelp && <p className="cloud-note">{t("restrictedSettingsHelp")} <button className="text-button" onClick={() => void run(() => notificationCapture.openSettings({ appInfo: true }))}>{t("openReaderAppInfo")}</button></p>}
   </section></SettingsCard>;
 }

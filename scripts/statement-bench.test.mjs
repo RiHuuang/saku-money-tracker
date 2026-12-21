@@ -12,5 +12,13 @@ const repeated = [{ date: "2026-10-01", amount: 100, direction: "expense", name:
 assert.equal(score(repeated, [...repeated].reverse()).gate, true, "repeat amounts match independent of row order");
 assert.equal(score(jago.expectedRows, [...perfect, { date: "2026-10-20", amount: 1, direction: "expense", name: "made up" }]).invented, 1, "an extra row counts as invented");
 assert.equal(score(jago.expectedRows, perfect.slice(1)).gate, false, "a missed row fails the gate");
+const redactedBniRow = { date: "2025-06-30", amount: 2500, direction: "expense", name: "" };
+const redacted = score([redactedBniRow], [redactedBniRow]);
+assert.deepEqual(redacted.passed, { amount: 1, direction: 1, date: 1, name: 0 });
+assert.equal(redacted.scorableNames, 0);
+assert.equal(redacted.gate, false, "a redacted reference cannot pass the name gate");
+const shortBsiDescription = { date: "2025-06-03", amount: 30000000, direction: "expense", name: "KE" };
+assert.equal(score([shortBsiDescription], [{ ...shortBsiDescription, name: "Rekening" }]).passed.name, 0, "a short printed word must not match inside a different word");
+assert.equal(score([shortBsiDescription], [{ ...shortBsiDescription, name: "KE | 20250603" }]).passed.name, 1);
 for (const bank of BANKS) assert.ok(loadFixture(bank).expectedRows.every((row) => row.name), `${bank}: every expected row names its party`);
 console.log(`Statement bench: gate scoring, invented and missed rows, and ${BANKS.length} bank fixtures passed`);

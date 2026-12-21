@@ -664,7 +664,7 @@ async function route(request, env) {
     try { names = validateCleanInput(await readBody(request, 8_000)); }
     catch (error) { throw fault(400, error.message); }
     const day = new Date().toISOString().slice(0, 10);
-    const reservation = await reserveImport(env.DB, day, auth.uid, CLEAN_RESERVATION);
+    const reservation = await reserveImport(env.DB, day, auth.uid, CLEAN_RESERVATION, env);
     if (!reservation.reserved) throw fault(429, reservation.limit === "user" ? "You've used today's AI allowance for your account." : "Saku's shared AI allowance is used for today.");
     let answer;
     try { answer = await env.AI.run(MODEL, { messages: cleanMessages(names), max_completion_tokens: 512, temperature: 0, seed: 0, chat_template_kwargs: { enable_thinking: false }, response_format: { type: "json_object" }, store: false, n: 1 }); }
@@ -681,7 +681,7 @@ async function route(request, env) {
     catch (error) { throw fault(400, error.message); }
     const day = new Date().toISOString().slice(0, 10);
     const runPass = async (messages) => {
-      const reservation = await reserveImport(env.DB, day, auth.uid);
+      const reservation = await reserveImport(env.DB, day, auth.uid, undefined, env);
       if (!reservation.reserved) throw fault(429, reservation.limit === "user" ? "You've used today's AI import allowance for your account. Your draft is saved on this device; try again after 07:00 WIB." : "Saku's shared AI import allowance is used for today. Your draft is saved on this device; try again after 07:00 WIB.");
       const answer = await env.AI.run(MODEL, { messages, max_completion_tokens: 4096, temperature: 0, seed: 0, chat_template_kwargs: { enable_thinking: false }, response_format: { type: "json_object" }, store: false, n: 1 });
       await settleImport(env.DB, day, auth.uid, answer);
@@ -690,7 +690,8 @@ async function route(request, env) {
     const unreadable = (error) => {
       if (error?.status) throw error;
       const known = ["A summary cannot replace transaction details","AI returned an unreadable response", "AI response was cut off; split this page and retry", "AI returned incomplete JSON; retry this page", "AI returned an invalid transaction list", "AI returned an invalid transaction", "Check the printed summary dates and totals", "Check summary categories", "Check summary category amount", "Summary categories exceed printed movement totals", "Summary totals disagreed between reads; retry this source"];
-      console.error("Import reading failed", { reason: known.includes(error?.message) ? error.message : "reader_or_model_failure" });
+      console.error("Import reading failed", { reason: known.includes(error?.message) ? error.message : "reader_or_model_failure",
+        ...(env.RUNTIME_DIAGNOSTICS === "true" && error?.responseShape ? { shape: error.responseShape } : {}) });
       throw fault(502, "Could not extract this page. It remains in your local draft for retry.");
     };
     // BCA screenshots are copied field by field and parsed here (2.4.0).
@@ -703,7 +704,7 @@ async function route(request, env) {
       catch (error) { unreadable(error); }
     };
     const general = async (bank, first) => {
-      const sourceText = input.kind === "text" ? input.text : "";
+      const sourceText = input.kind === "text" ? input.text : (bank === "btn" && input.pdfPage || bank === "ovo" && !input.pdfPage) ? input.ocrText || "" : "";
       const read = { ...input, ...(bank ? { bank } : {}) };
       try {
         const firstAnswer = first ? undefined : await runPass(importMessages(read));
@@ -740,7 +741,7 @@ async function route(request, env) {
     if (!bank) throw fault(422, "unsupported_bank");
     if (bank === "bca" && !input.pdfPage) return readBcaImage("bca");
     let firstRows;
-    try { firstRows = parseImportAnswer(answer, input.kind, input.month, "", bank, input.pdfPage); }
+    try { firstRows = parseImportAnswer(answer, input.kind, input.month, (bank === "btn" && input.pdfPage || bank === "ovo" && !input.pdfPage) ? input.ocrText || "" : "", bank, input.pdfPage); }
     catch (error) { unreadable(error); }
     return general(bank, { rows: firstRows, summary: parseImportSummary(answer) });
   }
@@ -753,7 +754,7 @@ async function route(request, env) {
     catch (error) { throw fault(400, error.message); }
     const reservationSize = matching ? MATCH_RESERVATION : BUDGET_RESERVATION;
     const day = new Date().toISOString().slice(0, 10);
-    const reservation = await reserveImport(env.DB, day, auth.uid, reservationSize);
+    const reservation = await reserveImport(env.DB, day, auth.uid, reservationSize, env);
     if (!reservation.reserved) throw fault(429, reservation.limit === "user" ? "You've used today's AI allowance for your account." : "Saku's shared AI allowance is used for today.");
     let answer;
     try { answer = await env.AI.run(MODEL, { messages: matching ? matchMessages(input) : budgetMessages(input), max_completion_tokens: 1024, temperature: 0, seed: 0, chat_template_kwargs: { enable_thinking: false }, response_format: { type: "json_object" }, store: false, n: 1 }); }

@@ -27,10 +27,22 @@ test("quiet days and a missing battery exemption never trigger a check", () => {
   assert.equal(showKeepRunning({ ...base, brand: "oppo" }), false);
 });
 
-test("Samsung keep-running steps end when Android reports Unrestricted and when the user confirms the sleep list", () => {
+test("Samsung Deep sleeping recovery still offers Check after an OEM permission revocation", () => {
+  const revoked = { ...base, brand: "samsung" as const, granted: false, everGranted: true, backgroundRestricted: true };
+  assert.equal(captureHealth(revoked, now).state, "check");
+  assert.equal(captureHealth({ ...revoked, backgroundRestricted: false, standbyRestricted: true }, now).state, "check");
+  assert.equal(captureHealth({ ...revoked, backgroundRestricted: false }, now).state, "off", "ordinary revocation stays off");
+  assert.equal(captureHealth({ ...revoked, everGranted: false }, now).state, "off", "a first-time reader stays off");
+  assert.equal(captureHealth({ ...revoked, paused: true }, now).state, "off");
+  assert.equal(captureHealth({ ...revoked, apps: [] }, now).state, "off");
+  assert.equal(captureHealth({ ...revoked, granted: true, backgroundRestricted: false }, now).state, "on");
+});
+
+test("Samsung offers Never auto sleeping before Unrestricted and hides unavailable steps", () => {
   const samsung = { ...base, brand: "samsung" as const, batteryExempt: false, sleepListAvailable: true };
-  assert.deepEqual(keepRunningSteps(samsung, false), ["battery", "sleep"]);
-  assert.deepEqual(keepRunningSteps({ ...samsung, batteryExempt: true }, false), ["sleep"]);
+  assert.deepEqual(keepRunningSteps(samsung, false), ["sleep", "battery"]);
+  assert.deepEqual(keepRunningSteps(samsung, true), ["battery"]);
+  assert.deepEqual(keepRunningSteps({ ...samsung, batteryExempt: true }, false), [], "One UI 7 excludes Unrestricted apps from its sleep picker");
   assert.deepEqual(keepRunningSteps({ ...samsung, batteryExempt: true }, true), []);
   assert.deepEqual(keepRunningSteps({ ...samsung, sleepListAvailable: false }, false), ["battery"], "no list on this phone, no dead-end step");
   assert.deepEqual(keepRunningSteps({ ...base, brand: "xiaomi", needsAutostart: true }, false), ["autostart"]);

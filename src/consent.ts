@@ -15,6 +15,7 @@ export const needsConsent = (error: unknown) => (error as { status?: number })?.
 export function createConsentStore(storage: () => Storage | undefined, send: Send) {
   const key = (userId: string, purpose: ConsentPurpose) => `saku-consent-receipt-v1-${userId}-${purpose}-${CONSENT_VERSIONS[purpose]}`;
   const volatile = new Map<string, Choice>();
+  const lastWrite = new Map<string, Choice>();
   const read = (userId: string, purpose: ConsentPurpose): Choice | null => {
     const id = key(userId, purpose);
     const unsaved = volatile.get(id);
@@ -30,6 +31,7 @@ export function createConsentStore(storage: () => Storage | undefined, send: Sen
   };
   const write = (userId: string, purpose: ConsentPurpose, choice: Choice) => {
     const id = key(userId, purpose);
+    lastWrite.set(id, choice);
     volatile.set(id, choice);
     try {
       const disk = storage();
@@ -44,11 +46,19 @@ export function createConsentStore(storage: () => Storage | undefined, send: Sen
     const run = async () => {
       const choice = read(userId, purpose);
       if (!choice || choice.synced) return;
+      const storageKey = key(userId, purpose);
+      const startedWith = lastWrite.get(storageKey);
       const granting = choice.want === "on";
-      await send(userId, purpose, CONSENT_VERSIONS[purpose], granting, granting && !explicitGrant);
-      // Marked synced only if the choice didn't change while the request was out; otherwise the next send follows.
-      const now = read(userId, purpose);
-      if (now && now.want === choice.want) write(userId, purpose, { want: choice.want, synced: true });
+      try {
+        await send(userId, purpose, CONSENT_VERSIONS[purpose], granting, granting && !explicitGrant);
+      } catch (error) {
+        // A cached grant cannot override a withdrawal. A fresh tap may already be queued.
+        if (granting && !explicitGrant && needsConsent(error) && lastWrite.get(storageKey) === startedWith && read(userId, purpose)) {
+          write(userId, purpose, { want: "off", synced: true });
+        }
+        throw error;
+      }
+      if (lastWrite.get(storageKey) === startedWith && read(userId, purpose)) write(userId, purpose, { want: choice.want, synced: true });
     };
     const next = (queues.get(id) ?? Promise.resolve()).catch(() => undefined).then(run);
     queues.set(id, next);
@@ -79,6 +89,7 @@ export function createConsentStore(storage: () => Storage | undefined, send: Sen
     clear: (userId: string) => {
       for (const purpose of Object.keys(CONSENT_VERSIONS) as ConsentPurpose[]) {
         const id = key(userId, purpose);
+        lastWrite.delete(id);
         volatile.delete(id);
         try { storage()?.removeItem(id); } catch { /* Nothing stored. */ }
       }

@@ -1,13 +1,14 @@
 import { recordReconciliationBatch, undoReconciliationBatch } from "./reconciliationBatches";
 import { previewStatementAdjustment, statementBalanceAdjustment, statementBalanceReason, statementBalanceReviewIssue } from "./statementBalances";
 import { compareStatementSummary } from "./statementEvidence";
+import { localStatementAI, nativeAIAvailable, type ColoredAmount } from "./localStatementAI";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeftRight, ArrowRight, Check, FileImage, FileText, Link2, LockKeyhole, RotateCcw, Sparkles, Unlink, Upload, X } from "lucide-react";
 import { compareImportNames, extractImportPage } from "./cloud";
 import { needsConsent, withConsent } from "./consent";
-import { accountForBank, bankById, bankOfAccount, detectBank, mentionsAccount } from "../worker/banks.js";
+import { accountForBank, bankById, bankOfAccount, detectBank, detectScreenshotBank, mentionsAccount } from "../worker/banks.js";
 import { analyzeStatement, applyVerdict, balanceMismatch, type Verdict } from "./statementMatch";
-import { parseStatementPage, statementTotals, statementCurrency } from "./statementLines";
+import { applyPermataScreenDirections, dateFromStatementHeader, isJeniusStatementPage, parseStatementPage, statementTotals, statementCurrency } from "./statementLines";
 import { money, today, uid, validAmount, validDate, type Data, type Transaction } from "./domain";
 import { deleteImportDraft, importConsentKey, listImportDrafts, putImportDraft, type ImportDraft, type ImportRow, type StatementSummary } from "./importDraft";
 import { pdfPasswords, runImportSources } from "./importFlow";
@@ -69,6 +70,8 @@ export default function CatchUp({ data, month, userId, commit, busy, notify, sta
   useEffect(() => { setBalanceReview((value) => ({ ...value, date: `${month}-01`, target: "", current: "", reason: "" })); setBalanceReviewError(null); }, [month]);
   const balancePreview = (() => { try { return balanceReview.target !== "" && balanceReview.current !== "" ? previewStatementAdjustment(data, { account: balanceReview.account, date: balanceReview.date, balance: Number(balanceReview.target) }, [...(data.statementBalanceObservations || []), { account: balanceReview.account, date: today(), balance: Number(balanceReview.current) }]) : null; } catch { return null; } })();
   const [drafts, setDrafts] = useState<ImportDraft[]>([]);
+  const [loadedDraftOwner, setLoadedDraftOwner] = useState<string>();
+  const loadingDrafts = loadedDraftOwner !== owner;
   const [draft, setDraft] = useState<ImportDraft | null>(null);
   const [processing, setProcessing] = useState(false);
   const [activePage, setActivePage] = useState<{ sourceId: string; page: number; total: number } | null>(null);
@@ -125,7 +128,14 @@ export default function CatchUp({ data, month, userId, commit, busy, notify, sta
   };
   useEffect(() => {
     let live = true;
-    void listImportDrafts(owner).then((items) => { if (live) { persisted.current = new Map(items.map((item) => [item.id, item])); setDrafts(items); setDraft(items[0] || null); draftRef.current = items[0] || null; } }).catch(() => { if (live) setInfo(t("draftUnavailable")); });
+    void listImportDrafts(owner).then((items) => {
+      if (!live) return;
+      persisted.current = new Map(items.map((item) => [item.id, item]));
+      setDrafts(items);
+      setDraft(items[0] || null);
+      draftRef.current = items[0] || null;
+    }).catch(() => { if (live) setInfo(t("draftUnavailable")); })
+      .finally(() => { if (live) setLoadedDraftOwner(owner); });
     return () => { live = false; cancelled.current = true; };
   }, [owner]);
   useEffect(() => { setConsented(readConsent(owner)); setConsentAsk(false); }, [owner]);
@@ -175,7 +185,7 @@ export default function CatchUp({ data, month, userId, commit, busy, notify, sta
   } : null;
   const hasFilesToProcess = !!draft?.sources.some((source) => !source.pageCount || source.processedPages < source.pageCount);
   async function addFiles(files: FileList | null) {
-    if (!files?.length) return;
+    if (loadingDrafts || !files?.length) return;
     // Copy the list now: the input is cleared as soon as this returns its first promise.
     const picked = Array.from(files);
     if (processingRef.current || savingRef.current) { setInfo(t("waitImport")); return; }
@@ -237,20 +247,45 @@ export default function CatchUp({ data, month, userId, commit, busy, notify, sta
           // Text statements name their bank in the header and may be proven line by line from the running balance,
           // in which case no AI is needed; screenshots and unproven pages go to the Worker.
           let bank = known.bank || "";
+          const userChose = known.accountConfirmed && !known.accountDetected;
+          const knownAccountBank = bankOfAccount(known.account);
+          let scannedHeader = "";
+          let scannedText = "";
+          let permataEvidence: { text: string; colors: ColoredAmount[] } | undefined;
+          if (page.content.kind === "image" && nativeAIAvailable && (page.content.pdfPage || bank === "ovo" || knownAccountBank === "ovo" || bank === "permata" || knownAccountBank === "permata" || (!bank && !userChose))) {
+            // Recognize the issuer on-device before choosing bank-specific cloud rules.
+            // PDF OCR and OVO cash/points evidence assist the consented cloud read.
+            const header = await localStatementAI.recognizeImage({ image: page.content.image.split(",")[1] }).catch(() => null);
+            if (header) {
+              if (page.content.pdfPage) {
+                scannedHeader = header.text.split("\n").slice(0, 8).join("\n");
+                scannedText = (header.rows || header.text).slice(0, 24_000);
+                bank = bank || detectBank(scannedHeader) || detectBank((header.rows || "").split("\n").slice(0, 8).join("\n"));
+              } else {
+                const screenshotBank = detectScreenshotBank(header.rows || header.text);
+                if (!bank && !userChose) bank = screenshotBank;
+                if (screenshotBank === "permata" && (!userChose || knownAccountBank === "permata") && header.rows && header.coloredAmounts?.length) {
+                  permataEvidence = { text: header.rows, colors: header.coloredAmounts };
+                }
+                if ((bank || knownAccountBank) === "ovo") scannedText = (header.rows || header.text).slice(0, 24_000);
+              }
+            }
+          }
           let local: ReturnType<typeof parseStatementPage> = null;
           let totals = known.totals;
           if (page.content.kind === "text") {
             const currency = statementCurrency(page.content.text);
             if (currency !== "IDR" && !page.content.reading) throw new Error(t("statementForeignCurrency", { currency }));
             // Only the first page has the header; later pages may merely mention another bank.
-            bank = bank || detectBank(page.content.text);
+            const jeniusPage = isJeniusStatementPage(page.content.text);
+            bank = page.content.reading?.bank || (jeniusPage ? "jenius" : bank || detectBank(page.content.text));
             if (!bank) throw new Error("unsupported_bank");
             const printed = page.content.reading ? {} : statementTotals(page.content.text);
-            totals = { opening: totals?.opening ?? printed.opening, closing: printed.closing ?? totals?.closing };
-            local = page.content.reading || parseStatementPage(page.content.text, reviewMonth, known.carry);
+            // Jenius prints balances for separate accounts on the same document.
+            totals = bank === "jenius" ? {} : { opening: totals?.opening ?? printed.opening, closing: printed.closing ?? totals?.closing };
+            local = page.content.reading || (bank === "jenius" && !jeniusPage ? null : parseStatementPage(page.content.text, reviewMonth, known.carry));
           }
           const guessed = bank ? accountForBank(data.accounts, bank) : "";
-          const userChose = known.accountConfirmed && !known.accountDetected;
           const account = userChose ? confirmedImportAccount(known, data) : guessed || confirmedImportAccount(known, data) || (!statementMode && isImage(known.name) ? bcaAccount(data) : "");
           let read: { rows: Omit<ImportRow, "id" | "sourceId" | "page" | "pocketId" | "decision">[]; bank?: string; summary?: StatementSummary };
           if (local) read = { rows: local.rows, bank };
@@ -258,16 +293,19 @@ export default function CatchUp({ data, month, userId, commit, busy, notify, sta
             if (!consentGiven) { setConsentAsk(true); throw new Error(t("cloudPageConsentNeeded")); }
             const grant = freshConsent;
             freshConsent = false;
-            read = await withConsent(userId, "ai_import", () => extractImportPage(userId, { readingMode: "transactions", month: reviewMonth, source: bank || bankOfAccount(account || known.account) || "auto", ...page.content }), grant);
+            read = await withConsent(userId, "ai_import", () => extractImportPage(userId, { readingMode: "transactions", month: reviewMonth, source: bank || bankOfAccount(account || known.account) || "auto", ...page.content, ...(scannedText ? { ocrText: scannedText } : {}) }), grant);
           }
           // A pause requested during inference still keeps the completed page.
           if (draftRef.current?.id !== draftId || draftRef.current.owner !== owner) break;
           bank = read.bank || bank;
+          if (bank === "permata" && permataEvidence) {
+            read.rows = applyPermataScreenDirections(read.rows, permataEvidence.text, permataEvidence.colors, reviewMonth);
+          }
           const settled = userChose ? account : (bank && accountForBank(data.accounts, bank)) || account;
           const hasStatementAccounts = read.rows.some((row) => !!row.statementAccount);
           const rows: ImportRow[] = read.rows.map((result) => {
             const remembered = suggestMerchant(data, result.name) || (result.cleanName ? suggestMerchant(data, result.cleanName) : null);
-            const row = { ...result, ...(remembered ? { cleanName: remembered.name } : {}), ...(local ? { proven: true } : {}), id: uid(), sourceId: current.id, page: page.number, pocketId: remembered?.pocketId || "" } as Omit<ImportRow, "decision">;
+            const row = { ...result, date: result.date || dateFromStatementHeader(result.dateEvidence || "", scannedHeader, bank), ...(remembered ? { cleanName: remembered.name } : {}), ...(local ? { proven: true } : {}), id: uid(), sourceId: current.id, page: page.number, pocketId: remembered?.pocketId || "" } as Omit<ImportRow, "decision">;
             const names = result.statementAccount ? data.accounts.filter((name) => [result.statementAccount!.toLowerCase(), `${bank} ${result.statementAccount}`.toLowerCase()].includes(name.toLowerCase())) : [];
             const rememberedAccount = data.statementAccountMappings?.find((item) => item.bank === bank && item.statementAccount === result.statementAccount)?.account;
             const mapped = rememberedAccount || (names.length === 1 ? names[0] : undefined);
@@ -287,8 +325,12 @@ export default function CatchUp({ data, month, userId, commit, busy, notify, sta
       }, async (source, error) => {
         if (error instanceof LocalDraftWriteError) throw error;
         const consentRequired = needsConsent(error);
-        if (consentRequired) { setConsented(false); setConsentAsk(true); }
-        const message = consentRequired ? t("cloudPageConsentNeeded") : error instanceof Error ? error.message === "not_bca" ? t("bcaOnly") : error.message === "unsupported_bank" ? t("bankUnsupported") : error.message : t("processFileFailed");
+        if (consentRequired) {
+          try { localStorage.removeItem(importConsentKey(owner)); } catch { /* The current view still requires consent. */ }
+          setConsented(false);
+          setConsentAsk(true);
+        }
+        const message = consentRequired ? t("cloudPageConsentNeeded") : error instanceof Error ? error.message === "not_bca" ? t("bcaOnly") : error.message === "unsupported_bank" ? t("bankUnsupported") : error.message === "pdf_render_timeout" ? t("pageNotProcessed") : error.message === "import_timeout" ? t("cloudPageTimedOut") : error.message : t("processFileFailed");
         const latest = draftRef.current;
         if (latest?.id === draftId) await save({ ...latest, sources: latest.sources.map((item) => item.id === source.id ? { ...item, error: message.slice(0, 180) } : item) });
         return ![401, 403, 429, 503].includes(Number((error as { status?: number })?.status));
@@ -531,7 +573,7 @@ export default function CatchUp({ data, month, userId, commit, busy, notify, sta
     } catch { /* save explains the local storage problem */ }
   }
   async function newDraft() {
-    if (processingRef.current || savingRef.current) return;
+    if (loadingDrafts || processingRef.current || savingRef.current) return;
     const next: ImportDraft = { id: uid(), owner, month, sources: [], rows: [], saved: [], createdAt: Date.now() };
     try { await save(next); setDrafts(await listImportDrafts(owner)); setInfo(""); setPreviewId(""); setDeleteConfirmationId(""); }
     catch { /* save explains the local storage problem */ }
@@ -651,13 +693,13 @@ export default function CatchUp({ data, month, userId, commit, busy, notify, sta
   return <div className="catchup">
     <header className="catchup-hero"><div><p className="catchup-eyebrow">{statementMode ? t("catchUpMonthly") : t("catchUp")}</p><h2>{statementMode ? t("catchUpMonthlyTitle") : t("catchUpTitle")}</h2><p>{statementMode ? t("catchUpMonthlyHelp") : t("catchUpHelp")}</p></div><div className="catchup-hero-count"><strong>{statementMode ? groups?.linked.length || 0 : draft?.rows.length || "0"}</strong><span>{statementMode ? t("alreadyInSakuShort") : draft?.rows.length ? t("foundDraft") : t("foundAfterFile")}</span></div></header>
     <div className="catchup-steps"><span>{t("chooseFiles")}</span><ArrowRight size={13} /><span>{t("checkList")}</span><ArrowRight size={13} /><span>{t("addToSaku")}</span></div>
-    <section className="catchup-panel"><div className="catchup-panel-head"><div><h3>{t("yourSources")}</h3><p>{t("sourcesHelp")}</p></div><label className="button primary"><Upload size={16} /> {t("addFiles")}<input hidden disabled={!userId || processing || saving} type="file" accept=".pdf,image/png,image/jpeg,image/webp" multiple onChange={(event) => { void addFiles(event.target.files); event.target.value = ""; }} /></label></div>
+    <section className="catchup-panel"><div className="catchup-panel-head"><div><h3>{t("yourSources")}</h3><p>{t("sourcesHelp")}</p></div><label className="button primary"><Upload size={16} /> {t("addFiles")}<input hidden disabled={!userId || loadingDrafts || processing || saving} type="file" accept="application/pdf,.pdf,image/png,image/jpeg,image/webp" multiple onChange={(event) => { void addFiles(event.target.files); event.target.value = ""; }} /></label></div>
       {drafts.length > 1 && <ChoiceField label={t("localDraft")} disabled={processing || saving} value={draft?.id || ""} onValueChange={(value) => { const next = drafts.find((item) => item.id === value) || null; setDraft(next); draftRef.current = next; setInfo(""); setPreviewId(""); setDeleteConfirmationId(""); }} options={[{ value: "", label: t("selectDraft") }, ...drafts.map((item) => ({ value: item.id, label: new Date(item.createdAt).toLocaleDateString(localeTag()), description: t("sourceCount", { count: item.sources.length, rows: item.rows.length }) }))]} />}
       {!!draft?.sources.length && <details className="monthly-source-list" open={!statementMode || !draft.rows.length || draft.sources.some((source) => !!source.error)}><summary>{t("statementFilesCount", { count: draft.sources.length })}</summary><div className="catchup-sources">{draft.sources.map((source) => <div className="catchup-source" key={source.id}>{/\.pdf$/i.test(source.name) ? <FileText size={20} /> : <FileImage size={20} />}<div className="catchup-source-identity"><strong>{source.name}</strong><small className={source.error ? "catchup-source-error" : undefined}>{activePage?.sourceId === source.id ? t("extractingPage", { page: activePage.page, total: activePage.total }) : source.error ? t("needsAttentionDetail", { detail: source.error }) : source.pageCount ? `${t("pagesProcessed", { count: source.processedPages, total: source.pageCount })}${source.accountDetected && source.account ? ` · ${t("detectedAccount", { account: source.account })}` : ""}` : t("readyProcess")}</small></div><button className="text-button" onClick={() => setPreviewId(source.id)}>{t("preview")}</button><ChoiceField className="catchup-source-account" label={t("account")} disabled={processing || saving || source.mixedAccounts || sourceHasSavedRows(source.id)} value={source.mixedAccounts || statementMode && isImage(source.name) && source.accountDetected ? "" : confirmedImportAccount(source, data)} onValueChange={(value) => void updateAccount(source.id, value)} placeholder={source.mixedAccounts ? t("accountPerRow") : t("accountRequired")} options={[...data.accounts.map((account) => ({ value: account, label: account, description: t("bankCashWallet") })), ...data.creditCards.map((card) => ({ value: card.name, label: card.name, description: t("creditCard") }))]} /><button className="catchup-icon" disabled={processing || saving || sourceHasSavedRows(source.id)} title={sourceHasSavedRows(source.id) ? t("undoBeforeRemove") : t("removeSourceTitle")} aria-label={t("removeSource", { name: source.name })} onClick={() => void removeSource(source.id)}><X size={16} /></button></div>)}</div></details>}
       {!!draft?.sources.some((source) => sourceHasSavedRows(source.id)) && <p className="import-note">{t("sourceLocked")}</p>}
       {hasFilesToProcess ? <>
       </> : !!draft?.sources.length && <p className="catchup-processed"><Check size={16} /> {draft.rows.length ? t("processedWithRows") : t("processedEmpty")}</p>}
-      <div className="catchup-actions">{hasFilesToProcess && <button className="button primary" disabled={processing || saving || !userId} onClick={() => void extract()}>{processing ? t("processing") : draft?.sources.some((source) => source.error) ? t("retrySources") : t("readStatementFiles")}<ArrowRight size={16} /></button>}{processing && <button className="button secondary" onClick={() => { cancelled.current = true; }}>{t("pauseAfterPage")}</button>}<button className="text-button" disabled={processing || saving} onClick={() => void newDraft()}>{t("newDraft")}</button>{draft && <button className="text-button" disabled={processing || saving} onClick={() => setDeleteConfirmationId(draft.id)}>{t("removeDraft")}</button>}</div>
+      <div className="catchup-actions">{hasFilesToProcess && <button className="button primary" disabled={processing || saving || !userId} onClick={() => void extract()}>{processing ? t("processing") : draft?.sources.some((source) => source.error) ? t("retrySources") : t("readStatementFiles")}<ArrowRight size={16} /></button>}{processing && <button className="button secondary" onClick={() => { cancelled.current = true; }}>{t("pauseAfterPage")}</button>}<button className="text-button" disabled={loadingDrafts || processing || saving} onClick={() => void newDraft()}>{t("newDraft")}</button>{draft && <button className="text-button" disabled={processing || saving} onClick={() => setDeleteConfirmationId(draft.id)}>{t("removeDraft")}</button>}</div>
       {draft && deleteConfirmationId === draft.id && <div className="catchup-delete-confirm" role="group" aria-label={t("confirmDraftRemoval")}><p>{t("removeDraftQuestion")}</p><div><button className="button secondary" type="button" onClick={() => setDeleteConfirmationId("")}>{t("keepDraft")}</button><button className="button danger" type="button" disabled={processing || saving} onClick={() => void deleteDraft()}>{t("removeThisDraft")}</button></div></div>}
       {!userId && <p className="catchup-message">{t("signInExtract")}</p>}{info && <p className="catchup-message" role="status">{info}</p>}
     </section>

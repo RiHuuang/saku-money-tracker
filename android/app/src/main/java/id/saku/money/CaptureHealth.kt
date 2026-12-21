@@ -13,7 +13,7 @@ object CaptureHealth {
 
     data class Snapshot(
         val connectedAt: Long, val disconnectedAt: Long, val lastAdmittedAt: Long,
-        val redactedCount: Int, val expiredCount: Int, val inboxResetAt: Long, val everGranted: Boolean, val appInfoShownAt: Long,
+        val redactedCount: Int, val expiredCount: Int, val inboxResetAt: Long, val everGranted: Boolean,
     )
 
     private fun prefs(context: Context) = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -28,8 +28,6 @@ object CaptureHealth {
     fun inboxReset(context: Context, at: Long) = stamp(context, "inboxResetAt", at)
     fun acknowledgeReset(context: Context) { prefs(context).edit().remove("inboxResetAt").apply() }
     fun granted(context: Context) { if (!prefs(context).getBoolean("everGranted", false)) prefs(context).edit().putBoolean("everGranted", true).apply() }
-    fun appInfoShown(context: Context) = stamp(context, "appInfoShownAt")
-
     // The rescan on reconnect only takes alerts posted after this build first ran. Older ones may already be in the
     // inbox or the ledger under the previous ID scheme, which kept no record of handled rows.
     fun rescanSince(context: Context): Long = synchronized(this) {
@@ -38,16 +36,30 @@ object CaptureHealth {
 
     fun snapshot(context: Context) = prefs(context).let {
         Snapshot(it.getLong("connectedAt", 0), it.getLong("disconnectedAt", 0), it.getLong("lastAdmittedAt", 0),
-            it.getInt("redactedCount", 0), it.getInt("expiredCount", 0), it.getLong("inboxResetAt", 0), it.getBoolean("everGranted", false), it.getLong("appInfoShownAt", 0))
+            it.getInt("redactedCount", 0), it.getInt("expiredCount", 0), it.getLong("inboxResetAt", 0), it.getBoolean("everGranted", false))
     }
 
-    // Exits the phone caused, as opposed to the user, an app update, or Saku itself. HyperOS's cleaner reports
-    // REASON_OTHER with "OneKeyClean". Recognize the memory limiter's early description as well as its reason code.
+    // Android 12 reports freezer kills as REASON_OTHER with one of these system descriptions.
+    private fun isFreezerKill(reason: Int, description: String?): Boolean =
+        reason == ApplicationExitInfo.REASON_FREEZER ||
+            reason == ApplicationExitInfo.REASON_OTHER && when (description) {
+                "Sync transaction while in frozen state",
+                "Unable to query binder frozen stats",
+                "Unable to unfreeze",
+                "Unable to freeze binder interface" -> true
+                else -> false
+            }
+
+    // HyperOS's cleaner reports REASON_OTHER with "OneKeyClean". Also recognize the memory limiter's
+    // early description and Android 12's freezer descriptions.
     fun isSystemKill(reason: Int, description: String?): Boolean = when (reason) {
         ApplicationExitInfo.REASON_LOW_MEMORY, ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE,
         ApplicationExitInfo.REASON_FREEZER, REASON_MEMORY_LIMITER -> true
         ApplicationExitInfo.REASON_OTHER, ApplicationExitInfo.REASON_SIGNALED, ApplicationExitInfo.REASON_UNKNOWN ->
-            description != null && Regex("""(?i)OneKeyClean|MemoryLimiter|lmk|kill.*(?:clean|memory|background)""").containsMatchIn(description)
+            isFreezerKill(reason, description) ||
+                (reason == ApplicationExitInfo.REASON_OTHER &&
+                    description?.substringAfter("] ") == "cached idle & background restricted") ||
+                (description != null && Regex("""(?i)OneKeyClean|MemoryLimiter|lmk|kill.*(?:clean|memory|background)""").containsMatchIn(description))
         else -> false
     }
 
@@ -56,7 +68,7 @@ object CaptureHealth {
         reason == REASON_MEMORY_LIMITER || description?.contains("MemoryLimiter", ignoreCase = true) == true -> "memory_limit"
         reason == ApplicationExitInfo.REASON_LOW_MEMORY -> "low_memory"
         reason == ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "battery"
-        reason == ApplicationExitInfo.REASON_FREEZER -> "frozen"
+        isFreezerKill(reason, description) -> "frozen"
         else -> "system"
     }
 

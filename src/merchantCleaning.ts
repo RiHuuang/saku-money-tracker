@@ -1,11 +1,5 @@
-import { Preferences } from "@capacitor/preferences";
 import type { Data } from "./domain";
 import { learnMerchant, suggestMerchant } from "./merchants";
-
-// Off by default: unknown merchant names leave the phone only after the user opts in on this device.
-const key = "saku-merchant-cleaning-v1";
-export const loadCleaningOptIn = async () => (await Preferences.get({ key })).value === "on";
-export const saveCleaningOptIn = (enabled: boolean) => enabled ? Preferences.set({ key, value: "on" }) : Preferences.remove({ key });
 
 // Names merchant memory doesn't know yet, limited to what the cleaning route accepts.
 export function namesToClean(rows: readonly { name: string; activity: string }[], data: Pick<Data, "merchantRules" | "pockets">, limit = 20) {

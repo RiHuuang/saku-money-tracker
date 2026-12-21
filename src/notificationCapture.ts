@@ -9,10 +9,10 @@ export type CaptureStatus = {
   systemKillAt?: number; systemKillReason?: string; batteryExempt?: boolean; backgroundRestricted?: boolean; standbyRestricted?: boolean; autoRevokeExempt?: boolean;
   sleepListAvailable?: boolean;
 };
-export type InboxItem = { id: string; packageName: string; account: string; amount: number; direction: "expense" | "income"; rawMerchant: string; balance: number | null; occurredAt: number; cancels?: boolean };
+export type InboxItem = { id: string; packageName: string; account: string; amount: number; direction: "expense" | "income"; rawMerchant: string; balance?: number | null; occurredAt: number; cancels?: boolean };
 type NotificationCapturePlugin = {
   status(): Promise<CaptureStatus>;
-  openSettings(): Promise<{ opened?: "listener" | "app_info" }>;
+  openSettings(options?: { appInfo: boolean }): Promise<void>;
   fix(): Promise<{ opened: "app_info" | "battery" | "brand" }>;
   acknowledgeReset(): Promise<void>;
   openKeepRunning(options: { step: "battery" | "sleep" }): Promise<{ opened: string }>;

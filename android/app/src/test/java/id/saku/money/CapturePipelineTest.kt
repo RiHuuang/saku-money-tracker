@@ -247,6 +247,32 @@ class CapturePipelineTest {
     }
 
     @Test
+    fun androidBackgroundCleanupIsRecognizedUnderOtherExitReason() {
+        val description = "cached idle & background restricted"
+        assertTrue(CaptureHealth.isSystemKill(ApplicationExitInfo.REASON_OTHER, description))
+        assertTrue(CaptureHealth.isSystemKill(ApplicationExitInfo.REASON_OTHER, "[UNKNOWN] $description"))
+        assertEquals("system", CaptureHealth.killLabel(ApplicationExitInfo.REASON_OTHER, description))
+        assertFalse(CaptureHealth.isSystemKill(ApplicationExitInfo.REASON_USER_REQUESTED, description))
+    }
+
+    @Test
+    fun android12FreezerDescriptionsAreRecognizedUnderOtherExitReason() {
+        val descriptions = listOf(
+            "Sync transaction while in frozen state",
+            "Unable to query binder frozen stats",
+            "Unable to unfreeze",
+            "Unable to freeze binder interface",
+        )
+        for (description in descriptions) {
+            assertTrue(description, CaptureHealth.isSystemKill(ApplicationExitInfo.REASON_OTHER, description))
+            assertEquals("frozen", CaptureHealth.killLabel(ApplicationExitInfo.REASON_OTHER, description))
+            assertFalse(CaptureHealth.isSystemKill(ApplicationExitInfo.REASON_USER_REQUESTED, description))
+        }
+        assertFalse(CaptureHealth.isSystemKill(ApplicationExitInfo.REASON_OTHER, "User asked to unfreeze"))
+        assertEquals("frozen", CaptureHealth.killLabel(ApplicationExitInfo.REASON_FREEZER, null))
+    }
+
+    @Test
     fun newPaymentNoisePhrasesAreNotCaptured() {
         assertNull(NotificationParsers.parse("id.dana", "DANA", "Split bill Rp50.000 dari BUDI menunggu kamu", now))
         assertNull(NotificationParsers.parse("com.bca", "BCA", "Dana tertahan Rp100.000 untuk transaksi", now))

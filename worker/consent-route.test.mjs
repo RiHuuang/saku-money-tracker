@@ -16,8 +16,10 @@ assert.equal(consentPurposeFor("/v1/me"), null);
 
 const bundle = await build({ entryPoints: ["worker/index.js"], bundle: true, platform: "node", format: "esm", write: false });
 const { default: worker } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
+const { AI_CONSENT_REQUIRED } = JSON.parse(await fs.readFile("wrangler.stage.jsonc", "utf8")).vars;
 const sqlite = new DatabaseSync(":memory:");
 sqlite.exec(await fs.readFile("worker/schema.sql", "utf8"));
+sqlite.exec("DROP TABLE consents");
 const uid = "synthetic-consent-user", id = "synthetic-consent-session", secret = "synthetic-consent-secret", now = Date.now();
 const hash = nodeCrypto.createHash("sha256").update(secret).digest("hex");
 sqlite.prepare("INSERT INTO users VALUES(?,?,0,NULL,?)").run(uid, JSON.stringify({ name: "Synthetic", email: "synthetic@example.invalid" }), now);
@@ -34,16 +36,20 @@ const batch = async (statements) => {
   catch (error) { sqlite.exec("ROLLBACK"); throw error; }
 };
 let aiCalls = 0;
-const env = { DB: { prepare: prepared, batch }, AI_IMPORT_ENABLED: "true", AI_CONSENT_REQUIRED: "true", AI: { run: async () => { aiCalls++; return { response: JSON.stringify({ names: ["Alfamart"] }), usage: { prompt_tokens: 100, completion_tokens: 10 } }; } } };
+const env = { DB: { prepare: prepared, batch }, AI_IMPORT_ENABLED: "true", AI_CONSENT_REQUIRED, AI: { run: async () => { aiCalls++; return { response: JSON.stringify({ names: ["Alfamart"] }), usage: { prompt_tokens: 100, completion_tokens: 10 } }; } } };
 const post = (path, body, options = env) => worker.fetch(new Request(`https://saku.example${path}`, { method: "POST", headers: { authorization: `Bearer ${id}.${secret}`, "content-type": "application/json", "x-saku-user-id": uid }, body: JSON.stringify(body) }), options);
 const clean = (options) => post("/v1/merchants/clean", { names: ["QRIS ALFAMART 0123 JKT"] }, options);
 crypto.subtle.timingSafeEqual = nodeCrypto.timingSafeEqual;
 try {
   const refused = await clean();
-  assert.equal(refused.status, 403, "an AI route refuses a user with no consent receipt");
+  assert.equal(refused.status, 403, "the Stage configuration requires a receipt, even on a database without the consent table");
   assert.match(await refused.text(), /consent_missing/);
+  for (const path of ["/v1/import/extract", "/v1/import/match", "/v1/budget/suggest"]) {
+    const denied = await post(path, {});
+    assert.equal(denied.status, 403, `${path} requires a receipt before processing the request`);
+    assert.match(await denied.text(), /consent_missing/);
+  }
   assert.equal(aiCalls, 0, "nothing reaches the AI binding without consent");
-  assert.equal((await post("/v1/budget/suggest", { income: 5_000_000, kind: "fixed", pockets: [] })).status, 403, "each purpose needs its own receipt");
 
   assert.equal((await post("/v1/me/consent", { purpose: "merchant_tidy", version: 0, granted: true })).status, 400);
   const granted = await post("/v1/me/consent", { purpose: "merchant_tidy", version: CONSENT_VERSIONS.merchant_tidy, granted: true });

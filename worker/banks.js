@@ -7,7 +7,7 @@
 export const BANKS = [
   {
     id: "bri", name: "BRI", beta: true,
-    signature: /\bLAPORAN TRANSAKSI FINANSIAL\b(?=[\s\S]{0,2000}\b(?:Britama|BRImo)\b)|\bbank\s+rakyat\s+indonesia\b|\bBRImo\b/i,
+    signature: /\bLAPORAN TRANSAKSI FINANSIAL\b(?=[\s\S]{0,2000}\b(?:Britama|BRImo)\b)|\bLAPORAN TRANSAKSI FINANSIAL\b[\s\S]*\bCreated By Cash Management System\b|\bbank\s+rakyat\s+indonesia\b|\bBRImo\b/i,
     account: /\bbri\b|\bbritama\b/i,
     keyword: /\bbri\b|\bbrimo\b/i,
   },
@@ -53,19 +53,19 @@ export const BANKS = [
   {
     id: "bsi", name: "BSI", beta: true,
     // Checked before Mandiri: older BSI accounts are still named "Mandiri Syariah".
-    signature: /\bpt\s+bank\s+syariah\s+indonesia\b|\bbsi\s+tabungan\b|\bbyond\s+by\s+bsi\b/i,
+    signature: /\bpt\.?\s+bank\s+syariah\s+indonesia\b|(?:^|\n)[ \t]*bank\s+syariah\s+indonesia\b(?=[^\n]{0,80}\b(?:rekening\s+koran|account\s+statement)\b[^\n]{0,50}\b20\d{2}\b)|\bbsi\s+tabungan\b|\bbyond\s+by\s+bsi\b/i,
     account: /\bbsi\b|\bbyond\b|\bsyariah\s+(?:indonesia|mandiri)\b|\bmandiri\s+syariah\b/i,
     keyword: /\bbsi\b|\bbyond\b|\bsyariah\s+indonesia\b/i,
   },
   {
     id: "mandiri", name: "Mandiri", beta: true,
-    signature: /\bpt\s+bank\s+mandiri\b|\blivin'?\s*by\s*mandiri\b|\bmandiri\s+call\s*14000\b|\btabungan\s+(?:now|mandiri)\b/i,
+    signature: /\bpt\.?\s+bank\s+mandiri\b|(?:^|\n)[ \t]*bank\s+mandiri\b(?=[^\n]{0,80}\b(?:rekening\s+koran|account\s+statement)\b[^\n]{0,50}\b20\d{2}\b)|\blivin'?\s*by\s*mandiri\b|\bmandiri\s+call\s*14000\b|\btabungan\s+(?:now|mandiri)\b/i,
     account: /\bmandiri\b|\blivin\b/i,
     keyword: /\bmandiri\b|\blivin\b/i,
   },
   {
     id: "bni", name: "BNI", beta: true,
-    signature: /\bpt\.?\s+bank\s+negara\s+indonesia\b|\bbni\s+taplus\b|\bwondr\s+by\s+bni\b/i,
+    signature: /\bpt\.?\s+bank\s+negara\s+indonesia\b|(?:^|\n)[ \t]*bank\s+negara\s+indonesia\b(?=[^\n]{0,80}\b(?:rekening\s+koran|account\s+statement)\b[^\n]{0,50}\b20\d{2}\b)|\bbni\s+taplus\b|\bwondr\s+by\s+bni\b|\bbni\s*[-–—:]?\s*(?:rekening\s+koran|account\s+statement)\b/i,
     account: /\bbni\b|\bwondr\b/i,
     keyword: /\bbni\b|\bwondr\b/i,
   },
@@ -89,13 +89,13 @@ export const BANKS = [
   },
   {
     id: "maybank", name: "Maybank", beta: true,
-    signature: /\bpt\s+bank\s+maybank\b|\bmaybank\s+indonesia\b|\bringkasan\s+rekening\s+maybank\b/i,
+    signature: /\bpt\s+bank\s+maybank\b|\bmaybank\s+indonesia\b|\bringkasan\s+rekening\s+maybank\b|\bmaybank\s+tabungan\s+u\/u\s+ib\b[^\n]*\n\s*ringkasan\s+rekening\s+giro\b|^Maybank[ \t]+Tabungan\/[ \t]*Tabungan[ \t]+iB[ \t]+IDR[ \t]+[\d.,]+[ \t]*$/im,
     account: /\bmaybank\b/i,
     keyword: /\bmaybank\b/i,
   },
   {
     id: "danamon", name: "Danamon", beta: true,
-    signature: /\bpt\s+bank\s+danamon\b|\bdanamon\s+indonesia\b|\bd-bank\s+pro\b/i,
+    signature: /\bpt\s+bank\s+danamon\b|\bdanamon\s+indonesia\b|\bcabang\s+danamon\b|\bd-bank\s+pro\b/i,
     account: /\bdanamon\b|\bd-?bank\b/i,
     keyword: /\bdanamon\b|\bd-?bank\b/i,
   },
@@ -142,18 +142,37 @@ export const BANK_IDS = BANKS.map((bank) => bank.id);
 export const bankById = (id) => BANKS.find((bank) => bank.id === id);
 
 // A loan or mortgage statement's balance is debt, not cash, so it names no bank and is never read as a ledger.
-const LOAN = /\bREKENING\s+KORAN\s+KPR\b|\bSISA\s+(?:KREDIT|PINJAMAN)\b/i;
+const LOAN = /\bREKENING\s+KORAN\s+KPR\b|\bSISA\s+PINJAMAN\b/i;
 
 // The header names the bank; a transaction line may name another one (a transfer to Jago on a BCA statement),
 // so the bank named earliest in the document wins. On a tie the list order decides (blu before BCA).
 export function detectBank(text) {
   if (typeof text !== "string" || !text.trim() || LOAN.test(text)) return "";
+  // In BCA's credit-card statement, Sisa Kredit is the available card limit.
+  if (/^REKENING KARTU KREDIT[ \t]*$/im.test(text) && /\bPT\.?\s+BANK CENTRAL ASIA\b/i.test(text)) return "bca";
+  if (/\bSISA\s+KREDIT\b/i.test(text)) return "";
   let best = null;
   for (const bank of BANKS) {
     const at = text.search(bank.signature);
     if (at >= 0 && (!best || at < best.at)) best = { id: bank.id, at };
   }
   return best ? best.id : "";
+}
+
+// Ordered on-device OCR lines can identify wallet interfaces that omit a
+// full issuer name. Transaction counterparties alone are insufficient.
+export function detectScreenshotBank(text) {
+  if (typeof text !== "string" || !text.trim()) return "";
+  const lines = text.split(/\r?\n/).map((line) => line.trim());
+  const heading = lines.slice(0, 4).join(" ");
+  const screen = lines.join(" ");
+  if (/\bRiwayat Transaksi\b/i.test(heading) && /\bSemua\s+Berhasil\s+Sedang\s+Dipr[\w.]*\s+Gagal\b/i.test(screen)
+    && /\bHome\s+Finance\s+QRIS\s+History\s+Me\b/i.test(screen)) return "shopeepay";
+  if (lines.slice(0, 3).some((line) => /^OVO$/i.test(line)) && /\bHome\s+Deals\b.*\bWallet\s+History\b/i.test(heading)) return "ovo";
+  if (/\bDetail Transaksi\b/i.test(heading) && /\bMetode Pembayaran\s+LinkAja\b/i.test(screen)
+    && /\bLinkAja[\s_]+RECEIPT\s*\.\s*pdf\b/i.test(screen)) return "linkaja";
+  if (/\bMutasi Rekening\b/i.test(lines[0] || "") && /\bTipe Rekening\s*:?\s+PERMATA\s+ME\b/i.test(lines.slice(1, 3).join(" "))) return "permata";
+  return "";
 }
 
 // The user's Saku account for a bank: the only account whose name names it ("BCA Utama", "Jago").

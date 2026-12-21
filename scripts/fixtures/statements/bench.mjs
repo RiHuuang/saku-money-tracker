@@ -26,6 +26,7 @@ export function score(expected, actual) {
   const left = [...actual];
   const passed = { amount: 0, direction: 0, date: 0, name: 0 };
   const misses = [];
+  const scorableNames = expected.filter((row) => norm(row.name)).length;
   for (const want of expected) {
     const candidates = left.map((row, index) => ({ row, index })).filter(({ row }) => row.amount === want.amount);
     candidates.sort((a, b) => Number(b.row.date === want.date) - Number(a.row.date === want.date)
@@ -33,15 +34,17 @@ export function score(expected, actual) {
     const index = candidates[0]?.index ?? -1;
     if (index < 0) { misses.push({ missing: want }); continue; }
     const [got] = left.splice(index, 1);
-    const checks = { amount: true, direction: got.direction === want.direction, date: got.date === want.date, name: norm(`${got.cleanName || ""} ${got.name || ""}`).includes(norm(want.name)) };
+    const checks = { amount: true, direction: got.direction === want.direction, date: got.date === want.date };
+    const expectedName = norm(want.name);
+    if (expectedName) checks.name = ` ${norm(`${got.cleanName || ""} ${got.name || ""}`)} `.includes(` ${expectedName} `);
     for (const [field, ok] of Object.entries(checks)) if (ok) passed[field]++;
     const wrong = Object.keys(checks).filter((field) => !checks[field]);
     if (wrong.length) misses.push({ want, wrong, got: { date: got.date, amount: got.amount, direction: got.direction, name: got.cleanName || got.name } });
   }
   const total = expected.length;
-  const gate = passed.amount === total && passed.direction === total && passed.date === total
+  const gate = total > 0 && scorableNames === total && passed.amount === total && passed.direction === total && passed.date === total
     && passed.name >= Math.ceil(total * 0.95) && left.length === 0;
-  return { total, passed, invented: left.length, gate, misses };
+  return { total, scorableNames, passed, invented: left.length, gate, misses };
 }
 
 async function extract(origin, token, uid, fixture) {
@@ -70,7 +73,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     const rows = local ? fixture.expectedRows.map((row) => ({ ...row, cleanName: row.name })) : await extract(origin, token, uid, fixture);
     results.push({ bank, rows, ...score(fixture.expectedRows, rows) });
   }
-  console.log(JSON.stringify(results.map(({ bank, total, passed, invented, gate, misses }) => ({ bank, gate: gate ? "PASS" : "FAIL", amount: `${passed.amount}/${total}`, direction: `${passed.direction}/${total}`, date: `${passed.date}/${total}`, name: `${passed.name}/${total}`, invented, misses })), null, 1));
+  console.log(JSON.stringify(results.map(({ bank, total, scorableNames, passed, invented, gate, misses }) => ({ bank, gate: gate ? "PASS" : "FAIL", amount: `${passed.amount}/${total}`, direction: `${passed.direction}/${total}`, date: `${passed.date}/${total}`, name: scorableNames ? `${passed.name}/${scorableNames}` : null, unscoredNames: total - scorableNames, invented, misses })), null, 1));
   const out = arg("out", "");
   if (out) {
     mkdirSync(dirname(out), { recursive: true });

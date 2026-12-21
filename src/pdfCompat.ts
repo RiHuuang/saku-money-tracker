@@ -1,4 +1,5 @@
 // Load the APIs that the legacy PDF.js build assumes exist on both sides of its worker.
+import "core-js/actual/array-buffer/transfer-to-fixed-length.js";
 import "core-js/actual/array/at.js";
 import "core-js/actual/object/has-own.js";
 import "core-js/actual/promise/with-resolvers.js";

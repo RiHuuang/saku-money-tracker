@@ -75,8 +75,12 @@ test("a top-up seen from both apps becomes one transfer", () => {
 });
 
 test("an unmapped account leaves the row waiting for a choice", () => {
-  const [row] = inboxRows([item({ account: "Old bank" })], ledger());
+  const alert = item({ account: "Old bank" });
+  delete alert.balance;
+  const [row] = inboxRows([alert], ledger());
   assert.equal(row.account, "");
+  assert.equal(row.balance, null, "Android omits a balance that was not in the alert");
+  assert.equal(inboxRows([item({ balance: 0 })], ledger())[0].balance, 0);
 });
 
 test("captured income starts ready only when it can't be the user's own money moving (4.2)", () => {

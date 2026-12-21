@@ -1,5 +1,10 @@
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const pdfjsVersion = (require("pdfjs-dist/package.json") as { version: string }).version;
 
 export default defineConfig(({ command, mode }) => {
   if (command === "build") {
@@ -10,7 +15,19 @@ export default defineConfig(({ command, mode }) => {
     }
   }
   return {
-    plugins: [react()],
+    plugins: [react(), {
+      name: "pdf-scan-decoder",
+      generateBundle() {
+        // PDF.js requests these fixed names relative to wasmUrl, including its older WebView fallback.
+        for (const file of ["jbig2.wasm", "jbig2_nowasm_fallback.js", "LICENSE_JBIG2", "LICENSE_PDFJS_JBIG2"]) {
+          this.emitFile({
+            type: "asset",
+            fileName: `assets/pdfjs-${pdfjsVersion}/${file}`,
+            source: readFileSync(require.resolve(`pdfjs-dist/wasm/${file}`)),
+          });
+        }
+      },
+    }],
     build: {
       // Keep packaged fonts compatible with the WebView and web font-src 'self' policy.
       assetsInlineLimit: (filePath) => /\.woff2?$/i.test(filePath) ? false : undefined,
@@ -18,7 +35,10 @@ export default defineConfig(({ command, mode }) => {
         output: {
           onlyExplicitManualChunks: true,
           // Load backup encryption with the app so the web backup remains usable after going offline.
-          manualChunks: (id) => id.endsWith("/src/backupCrypto.ts") ? "backupCrypto" : undefined,
+          manualChunks: (id) => {
+            if (id.endsWith("/src/backupCrypto.ts")) return "backupCrypto";
+            if (id.endsWith("/worker/banks.js")) return "banks";
+          },
         },
       },
     },

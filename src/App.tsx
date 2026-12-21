@@ -85,7 +85,7 @@ import {
 } from "./domain";
 import { learnMerchant, suggestMerchant } from "./merchants";
 import { listImportDrafts } from "./importDraft";
-import { notificationCapture, notificationCaptureSupported } from "./notificationCapture";
+import { notificationCapture, notificationCaptureSupported, type CaptureStatus } from "./notificationCapture";
 import { captureHealth } from "./captureHealth";
 import { inboxReadiness, inboxRows } from "./notificationRows";
 import { importRowsWaiting } from "./importTransactions";
@@ -120,7 +120,7 @@ const CatchUp = lazy(() => import("./CatchUp"));
 const Plans = lazy(() => import("./Plans"));
 const CatchUpDays = lazy(() => import("./CatchUpDays"));
 const NotificationReview = lazy(() => import("./NotificationReview"));
-const NotificationAccess = lazy(() => import("./NotificationAccess"));
+import NotificationAccess from "./NotificationAccess";
 const AccountsOverview = lazy(() => import("./AccountsOverview").then((module) => ({ default: module.AccountsOverview })));
 const AccountEditor = lazy(() => import("./AccountsOverview").then((module) => ({ default: module.AccountEditor })));
 const learnsMerchant = (t: Transaction) => t.type === "expense" && (!t.kind || t.kind === "card_purchase");
@@ -135,7 +135,7 @@ function SheetMessage({ children }: { children: ReactNode }) {
 import { localStatementAI, nativeAIAvailable } from "./localStatementAI";
 import { homeWidgetRevision } from "./homeWidget";
 import { loadTheme, saveTheme, type ThemePreference } from "./appearance";
-import { loadLanguage, localeTag, prepareLanguage, saveLanguage, setActiveLanguage, t, t as translate, type LanguagePreference } from "./i18n";
+import { loadLanguage, localeTag, prepareLanguage, resolveLanguage, saveLanguage, setActiveLanguage, t, t as translate, type LanguagePreference } from "./i18n";
 import { backDestination, moreViews, popSheet, pushSheet, type View } from "./navigation";
 import { AppUpdateSettings, useAppUpdate } from "./appUpdate";
 import { version as appVersion } from "../package.json";
@@ -421,6 +421,9 @@ export default function App() {
     void loadTheme().then(setThemePreference).catch(() => {});
     void loadLanguage().then(async (preference) => { await prepareLanguage(preference); setLanguagePreference(preference); }).catch(() => {});
   }, []);
+  useEffect(() => {
+    document.documentElement.lang = resolveLanguage(languagePreference);
+  }, [languagePreference]);
   async function unlock() {
     if (authenticating.current) return;
     authenticating.current = true;
@@ -1782,10 +1785,17 @@ function TransactionEditor({
     [moreOpen, setMoreOpen] = useState(Boolean(transaction?.note || transaction?.split || transaction?.recurringRuleId)),
     [deleting, setDeleting] = useState(false);
   const type = mode === "income" ? "income" : "expense";
+  const amountField = useRef<HTMLDivElement>(null);
+  const receiptInput = useRef<HTMLInputElement>(null);
+  const nameField = useRef<HTMLInputElement>(null);
+  const receiptVersion = useRef(0);
   async function scanReceipt(file?: File) {
     if (!file) return;
     if (!nativeAIAvailable) { setError(t("receiptAndroidOnly")); return; }
     if (!file.type.startsWith("image/") || file.size > 12_000_000) { setError(t("receiptImageLimit")); return; }
+    const version = receiptVersion.current;
+    const amountInput = amountField.current?.querySelector("input");
+    const merchantInput = nameField.current;
     setScanning(true); setError(""); setScanInfo("");
     try {
       const image = await createImageBitmap(file);
@@ -1798,17 +1808,17 @@ function TransactionEditor({
       image.close();
       const base64 = canvas.toDataURL("image/jpeg", 0.85).split(",")[1];
       canvas.width = 0; canvas.height = 0;
-      const suggestion = receiptSuggestion((await localStatementAI.recognizeImage({ image: base64 })).text);
-      const filled = !!suggestion.amount && !amount;
-      if (filled) setAmount(String(suggestion.amount));
-      if (suggestion.merchant && !name) setName(suggestion.merchant);
-      setScanInfo(filled ? t("receiptAmountSuggested") : suggestion.amount ? "" : t("receiptNoTotal"));
-    } catch (e) { setError(e instanceof Error ? e.message : t("receiptScanError")); }
+      const recognized = await localStatementAI.recognizeImage({ image: base64 });
+      const suggestion = receiptSuggestion(recognized.text);
+      const suggestedAmount = (recognized.rows && receiptSuggestion(recognized.rows).amount) || suggestion.amount;
+      if (version !== receiptVersion.current || !amountInput?.isConnected || !merchantInput?.isConnected) return;
+      const filled = !!suggestedAmount && !amountInput.value;
+      if (filled) setAmount(String(suggestedAmount));
+      if (suggestion.merchant && !merchantInput.value) setName(suggestion.merchant);
+      setScanInfo(filled ? t("receiptAmountSuggested") : suggestedAmount ? "" : t("receiptNoTotal"));
+    } catch (e) { if (version === receiptVersion.current && amountInput?.isConnected) setError(e instanceof Error && e.message !== "native_ocr_timeout" ? e.message : t("receiptScanError")); }
     finally { setScanning(false); }
   }
-  const amountField = useRef<HTMLDivElement>(null);
-  const receiptInput = useRef<HTMLInputElement>(null);
-  const nameField = useRef<HTMLInputElement>(null);
   const keepOpen = useRef(false);
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -1877,6 +1887,7 @@ function TransactionEditor({
       account: saved.account, cardId: saved.kind === "card_purchase" ? saved.cardId : undefined,
     } satisfies Favorite : undefined;
     if (await onSave(saved, rule, quick, addAnother) && addAnother) {
+      receiptVersion.current++;
       setAmount(""); setName(""); setNote(""); setScanInfo(""); setError(""); setFieldError(null); setShared(false); setOwnAmount(""); setRecurring(false); setSaveFavorite(false);
       if (!initialPocketId && !favorite) { setPocket(""); setPocketChosen(false); }
       amountField.current?.querySelector("input")?.focus();
@@ -2357,6 +2368,7 @@ function SettingsView({
     [cloudBusy, setCloudBusy] = useState(false),
     [pullConfirm, setPullConfirm] = useState(false),
     [deleteConfirm, setDeleteConfirm] = useState(false),
+    [captureInit, setCaptureInit] = useState<{ ready: boolean; status: CaptureStatus | null }>(() => ({ ready: !notificationCaptureSupported(), status: null })),
     [deleteText, setDeleteText] = useState(""),
     [signOutConfirm, setSignOutConfirm] = useState(false);
   const profileFile = useRef<HTMLInputElement>(null);
@@ -2409,6 +2421,14 @@ function SettingsView({
   }
   function closeBackupDialog() { setProtectOpen(false); setLockedBackup(null); setBackupPassword(""); setBackupConfirm(""); setBackupError(""); }
   const update = useAppUpdate();
+  useEffect(() => {
+    if (!notificationCaptureSupported()) return;
+    let active = true;
+    notificationCapture.status()
+      .then((status) => { if (active) setCaptureInit({ ready: true, status }); })
+      .catch(() => { if (active) setCaptureInit({ ready: true, status: null }); });
+    return () => { active = false; };
+  }, []);
   async function readBackup(file?: File) {
     if (!file) return;
     try {
@@ -2428,9 +2448,12 @@ function SettingsView({
     canvas.getContext("2d")?.drawImage(image, (size - width) / 2, (size - height) / 2, width, height); image.close();
     setProfileImage(canvas.toDataURL("image/webp", 0.82)); canvas.width = 0; canvas.height = 0;
   }
+  // Wait for the local reader status before mounting Settings cards so WebView always exposes
+  // Read bank notifications in the Android accessibility tree on the first frame instead of prepending it later.
+  if (!captureInit.ready) return null;
   return (
     <div className="settings-content">
-      {notificationCaptureSupported() && <Suspense fallback={null}><NotificationAccess data={data} userId={cloud?.signedIn ? cloud.user?.id : undefined} notify={notify} /></Suspense>}
+      {notificationCaptureSupported() && <NotificationAccess data={data} userId={cloud?.signedIn ? cloud.user?.id : undefined} notify={notify} initialStatus={captureInit.status} />}
       <SettingsCard title={t("yourAccounts")} summary={t("accountsCount", { count: data.accounts.length })} defaultOpen>
         <section>
           <h2>{t("yourAccounts")}</h2>

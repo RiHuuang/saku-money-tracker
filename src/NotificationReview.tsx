@@ -5,8 +5,8 @@ import type { ImportRow } from "./importDraft";
 import { importedTransactions, importRowAccount, importRowFirstDueMonth, importRowName, importRowReady, importRowReviewIssue, importRowsNeedingDuplicateConfirmation } from "./importTransactions";
 import { learnNotificationPocket } from "./merchants";
 import { cleanMerchantNames } from "./cloud";
-import { applyTidiedNames, loadCleaningOptIn, namesToClean } from "./merchantCleaning";
-import { withConsent } from "./consent";
+import { applyTidiedNames, namesToClean } from "./merchantCleaning";
+import { hasConsentReceipt, withConsent } from "./consent";
 import { notificationCapture, type InboxItem } from "./notificationCapture";
 import { inboxReadiness, inboxRows, notificationStatusTap, type NotificationRow } from "./notificationRows";
 import { ChoiceField, Modal } from "./components";
@@ -99,7 +99,7 @@ export default function NotificationReview({ data, userId, commit, getCurrentDat
   // Sends only names of rows now in the ledger; a captured row waiting here never leaves the phone (HC3).
   async function tidySaved(owner: string, names: string[], addedIds: ReadonlySet<string>) {
     try {
-      if (!(await loadCleaningOptIn())) return;
+      if (!hasConsentReceipt(owner, "merchant_tidy")) return;
       const results = await withConsent(owner, "merchant_tidy", () => cleanMerchantNames(owner, names));
       const current = getCurrentData();
       if (!current) return;

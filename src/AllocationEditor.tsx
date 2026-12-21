@@ -1,8 +1,8 @@
-import type { CSSProperties } from "react";
+import { useState, type CSSProperties } from "react";
 import { Sparkles, Wand2, X } from "lucide-react";
 import { amountFromPercent, percentOf, planTotal, unpocketedCommitments, type PlanRow } from "./allocation";
 import { COLORS, money, type Data } from "./domain";
-import { MoneyInput, PocketIcon } from "./components";
+import { Modal, MoneyInput, PocketIcon } from "./components";
 import { CountUp } from "./motion";
 import { t } from "./i18n";
 
@@ -10,7 +10,7 @@ export type SuggestionState = "rules" | "thinking" | "ai" | "basic";
 
 // One editor for setup and for the pocket planner. Editing a pocket never moves the others: the bar at the bottom
 // says how much is left (or over), and "Spread the rest" fills only the pockets the person hasn't set.
-export default function AllocationEditor({ income, rows, data, state, previous, onChange, onSpread, onRemove, disabled = false }: {
+export default function AllocationEditor({ income, rows, data, state, previous, onChange, onSpread, onRemove, onRefine, disabled = false }: {
   income: number;
   rows: PlanRow[];
   data: Data;
@@ -20,8 +20,10 @@ export default function AllocationEditor({ income, rows, data, state, previous, 
   onChange: (rows: PlanRow[]) => void;
   onSpread: () => void;
   onRemove?: (key: string) => void;
+  onRefine?: () => void;
   disabled?: boolean;
 }) {
+  const [askingAi, setAskingAi] = useState(false);
   const committed = unpocketedCommitments(data);
   const available = Math.max(0, income - committed);
   const total = planTotal(rows);
@@ -70,5 +72,13 @@ export default function AllocationEditor({ income, rows, data, state, previous, 
       <span>{left < 0 ? t("overIncome", { amount: money(-left) }) : left === 0 ? t("allAllocated") : t("notAllocated", { amount: money(left) })}</span>
       {left > 0 && rows.some((row) => !row.userSet) && <button type="button" className="text-button" disabled={disabled} onClick={onSpread}><Wand2 size={14} aria-hidden="true" /> {t("spreadRest")}</button>}
     </div>
+    {onRefine && income >= 100_000 && <button type="button" className="text-button onboarding-ask" disabled={disabled || state === "thinking"} onClick={() => setAskingAi(true)}><Sparkles size={14} aria-hidden="true" />{t(state === "rules" ? "askSakuRefine" : "askSakuAgain")}</button>}
+    {askingAi && onRefine && <Modal title={t("askSakuRefine")} onClose={() => setAskingAi(false)}>
+      <p id="budget-ai-disclosure">{t("budgetAiDisclosure")}</p>
+      <div className="form-footer">
+        <button type="button" className="button secondary" onClick={() => setAskingAi(false)}>{t("cancel")}</button>
+        <button type="button" className="button primary" aria-describedby="budget-ai-disclosure" onClick={() => { setAskingAi(false); onRefine(); }}>{t("continue")}</button>
+      </div>
+    </Modal>}
   </div>;
 }

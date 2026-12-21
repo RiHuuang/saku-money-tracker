@@ -1,5 +1,5 @@
 import { useMemo, useState, type FormEvent } from "react";
-import { History, Plus, RotateCcw, Sparkles } from "lucide-react";
+import { History, Plus, RotateCcw } from "lucide-react";
 import { budgetFor, dayLabel, money, type Data, type PocketPlan } from "./domain";
 import { iconFor } from "./allocation";
 import AllocationEditor from "./AllocationEditor";
@@ -26,7 +26,6 @@ export default function PocketPlanner({ data, month, userId, busy, onApply, onRo
   const [added, setAdded] = useState<string[]>([]);
   const [custom, setCustom] = useState("");
   const [confirmRollback, setConfirmRollback] = useState("");
-  const [asked, setAsked] = useState(false);
   const [missing, setMissing] = useState<"income" | "pocket" | "">("");
   const existing = data.pockets.filter((pocket) => pocket.createdMonth <= month);
   const pockets = useMemo<PlanPocket[]>(() => [
@@ -68,10 +67,7 @@ export default function PocketPlanner({ data, month, userId, busy, onApply, onRo
       <div className="onboarding-chips is-pockets" role="group" aria-label={t("pocketIdeas")}>{ideas.map((name) => <button type="button" key={name} onClick={() => add(name)}><Plus size={14} aria-hidden="true" />{name}</button>)}</div>
       <form className="onboarding-custom" onSubmit={(event) => add(custom, event)}><input id="planner-custom-pocket" value={custom} maxLength={40} placeholder={t("customPocket")} aria-label={t("customPocket")} aria-invalid={missing === "pocket"} aria-describedby={missing === "pocket" ? "planner-pocket-error" : undefined} onChange={(event) => { setCustom(event.target.value); setMissing(""); }} /><button className="button secondary" type="submit" disabled={!custom.trim()}><Plus size={16} />{t("addPocket")}</button></form>
       {missing === "pocket" && <p className="field-error" id="planner-pocket-error" role="alert">{t("plannerNeedsPocket")}</p>}
-      {incomeValue > 0 && plan.rows.length > 0 ? <>
-        <AllocationEditor income={incomeValue} rows={plan.rows} data={data} state={plan.state} previous={previous} disabled={busy} onChange={plan.setRows} onSpread={plan.spread} onRemove={(key) => setAdded(added.filter((name) => newKey(name) !== key))} />
-        {userId && <button type="button" className="text-button onboarding-ask" disabled={plan.state === "thinking"} onClick={() => { setAsked(true); void plan.refine(); }}><Sparkles size={14} aria-hidden="true" />{asked ? t("askSakuAgain") : t("askSakuRefine")}</button>}
-      </> : null}
+      {incomeValue > 0 && plan.rows.length > 0 && <AllocationEditor income={incomeValue} rows={plan.rows} data={data} state={plan.state} previous={previous} disabled={busy} onChange={plan.setRows} onSpread={plan.spread} onRemove={(key) => setAdded(added.filter((name) => newKey(name) !== key))} onRefine={userId ? plan.refine : undefined} />}
       {!!data.pocketPlans?.length && <section className="planner-history" aria-label={t("earlierPlans")}>
         <h3><History size={15} aria-hidden="true" /> {t("earlierPlans")}</h3>
         {data.pocketPlans.map((item) => <div className="planner-history-row" key={item.id}>

@@ -376,6 +376,8 @@ test("old backups migrate and receipt suggestions require a total label", () => 
   assert.deepEqual(migrated.creditCards, []);
   assert.deepEqual(receiptSuggestion("KOPI PAGI\nCoffee 25.000\nTOTAL Rp 25.000"), { amount: 25000, merchant: "KOPI PAGI" });
   assert.equal(receiptSuggestion("CAFE\nTOTAL 25,000").amount, 25000);
+  assert.equal(receiptSuggestion("TOTAL BELANJA :\n27,500\nTUNAI\n50,500").amount, 27500);
+  assert.equal(receiptSuggestion("TOTAL BELANJA :\nTUNAI 50,500").amount, null);
   assert.equal(receiptSuggestion("Coffee 25.000").amount, null);
 });
 test("complete version 3 backups survive a JSON round trip", () => {

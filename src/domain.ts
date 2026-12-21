@@ -1,4 +1,5 @@
 import { localeTag } from "./i18n";
+import { bankById } from "../worker/banks.js";
 
 export type Pocket = {
   id: string;
@@ -523,7 +524,7 @@ export function validateData(input: unknown): Data {
   }
   if (d.statementAccountMappings !== undefined) {
     const mappings = d.statementAccountMappings;
-    if (!Array.isArray(mappings) || mappings.length > 500 || new Set(mappings.map(item => item?.id)).size !== mappings.length || mappings.some(item => !item || typeof item.id !== "string" || !item.id || item.id.length > 150 || !["bca", "jago", "gopay", "dana", "blu", "seabank", "bri"].includes(item.bank) || typeof item.statementAccount !== "string" || !item.statementAccount.trim() || item.statementAccount.length > 150 || typeof item.account !== "string" || !d.accounts.concat(d.creditCards.map(card => card.name)).includes(item.account))) throw new Error("The backup contains invalid statement account mappings.");
+    if (!Array.isArray(mappings) || mappings.length > 500 || new Set(mappings.map(item => item?.id)).size !== mappings.length || mappings.some(item => !item || typeof item.id !== "string" || !item.id || item.id.length > 150 || !bankById(item.bank) || typeof item.statementAccount !== "string" || !item.statementAccount.trim() || item.statementAccount.length > 150 || typeof item.account !== "string" || !d.accounts.concat(d.creditCards.map(card => card.name)).includes(item.account))) throw new Error("The backup contains invalid statement account mappings.");
   }
   if (d.reconciliationBatches !== undefined) {
     const batches = d.reconciliationBatches;
@@ -738,9 +739,9 @@ export function parseMoney(raw: string, format: "id" | "en"): number {
 }
 export function receiptSuggestion(text: string) {
   const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  const totalLines = lines.filter((line) => /^(?:grand\s+total|total(?:\s+bayar)?|jumlah(?:\s+bayar)?|tagihan|amount\s+due)\b/i.test(line));
-  const values = totalLines.flatMap((line) => {
-    const match = line.match(/(?:Rp\.?\s*)?\d[\d.,]*/g)?.slice(-1)[0];
+  const values = lines.flatMap((line, index) => {
+    if (!/^(?:grand\s+total|total(?:\s+bayar)?|jumlah(?:\s+bayar)?|tagihan|amount\s+due)\b/i.test(line)) return [];
+    const match = line.match(/(?:Rp\.?\s*)?\d[\d.,]*/g)?.slice(-1)[0] ?? lines[index + 1]?.match(/^(?:Rp\.?\s*)?\d[\d.,]*$/i)?.[0];
     if (!match) return [];
     const formats = /^\d{1,3}(?:,\d{3})+$/.test(match) ? ["en", "id"] as const : ["id", "en"] as const;
     for (const format of formats) {

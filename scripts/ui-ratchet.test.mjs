@@ -49,7 +49,7 @@ const longStrings = strings.filter((item) => words(item.value) > 12).length;
 assert.ok(longStrings <= BASELINE.longStrings, `strings over 12 words went up to ${longStrings} (baseline ${BASELINE.longStrings})`);
 
 // Copy lint (2.6). Vendor names belong in consent and legal text, never in labels.
-const vendorAllowed = new Set(["agreementSummary", "consentText", "sendFiles", "googleBackup", "connectGoogleDrive", "reconnectGoogleDrive", "googleDriveConnected", "continueGoogle", "signInNotConfigured", "keepAPrivateBackupIn", "signingInAlsoCreatesYour", "googleAccountConnected", "googleSignInIsAvailable", "yourCloudSnapshotIsSaved", "sakuAccountDeletedRemoveIts", "permanentlyRemoveSakuCloudData"]);
+const vendorAllowed = new Set(["agreementSummary", "consentText", "sendFiles", "budgetAiDisclosure", "googleBackup", "connectGoogleDrive", "reconnectGoogleDrive", "googleDriveConnected", "continueGoogle", "signInNotConfigured", "keepAPrivateBackupIn", "signingInAlsoCreatesYour", "googleAccountConnected", "googleSignInIsAvailable", "yourCloudSnapshotIsSaved", "sakuAccountDeletedRemoveIts", "permanentlyRemoveSakuCloudData"]);
 for (const locale of readdirSync("src/locales").filter((name) => name.endsWith(".ts"))) {
   const text = readFileSync(`src/locales/${locale}`, "utf8");
   for (const [, key, value] of text.matchAll(/(\w+): "((?:[^"\\]|\\.)*)"/g)) {

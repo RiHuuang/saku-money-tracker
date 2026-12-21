@@ -618,13 +618,15 @@ export function SakuMark({ size = 24 }: { size?: number }) {
   return <svg className="saku-mark" width={size} height={size} viewBox="-12 -6 160 166" aria-hidden="true"><path d={markBack} fill="var(--mark-pocket, #24604D)" /><path d={markCoin} fill="var(--mark-dot, #A8E6C1)" /><path d={markFront} fill="currentColor" /></svg>;
 }
 
-// A Settings card (master plan 2.3): a native <details> whose summary row is at least 48 px tall, names the card
-// and says its state in a few words. No buttons live in the summary row.
+// A Settings card (master plan 2.3): an accessible disclosure whose header row is at least 48 px tall, names the card
+// and says its state in a few words. Uses a button/region instead of <details> so WebView 131+ always exposes
+// asynchronously inserted cards (like Read bank notifications) in the Android accessibility tree.
 export function SettingsCard({ title, summary, defaultOpen = false, className = "", children }: { title: string; summary?: ReactNode; defaultOpen?: boolean; className?: string; children: ReactNode }) {
   // Only the first value counts: a later change (for example sync finishing) never closes a card the user opened.
-  const [openAtFirst] = useState(defaultOpen);
-  return <details className={`settings-card ${className}`.trim()} open={openAtFirst || undefined}>
-    <summary><span className="settings-card-title">{title}</span>{summary !== undefined && summary !== "" && <span className="settings-card-summary">{summary}</span>}<ChevronDown size={18} aria-hidden="true" /></summary>
-    <div className="settings-card-body">{children}</div>
-  </details>;
+  const [open, setOpen] = useState(defaultOpen);
+  const bodyId = useId();
+  return <div className={`settings-card ${className}`.trim()} data-open={open ? "true" : undefined}>
+    <button type="button" className="settings-card-toggle" aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen((value) => !value)}><span className="settings-card-title">{title}</span>{summary !== undefined && summary !== "" && <span className="settings-card-summary">{summary}</span>}<ChevronDown size={18} aria-hidden="true" /></button>
+    <div id={bodyId} className="settings-card-body" hidden={!open}>{children}</div>
+  </div>;
 }

@@ -4,10 +4,12 @@ import android.app.ActivityManager
 import android.app.usage.UsageStatsManager
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.os.Process
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
 import com.getcapacitor.JSArray
@@ -78,21 +80,24 @@ class NotificationCapturePlugin : Plugin() {
         })
     }
 
-    // Opens Saku's own toggle. The website APK on Android 13+ is first sent to App info once, where Android's
-    // "Allow restricted settings" lives; otherwise the toggle would be greyed out.
+    // Android 13 may show the App info exception only after the user tries the blocked listener toggle.
     @PluginMethod
     fun openSettings(call: PluginCall) {
-        if (!granted && BuildConfig.FLAVOR == "direct" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !CaptureHealth.snapshot(context).everGranted && CaptureHealth.snapshot(context).appInfoShownAt == 0L) {
-            CaptureHealth.appInfoShown(context)
-            runCatching { activity.startActivity(appInfo().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                .onSuccess { call.resolve(JSObject().put("opened", "app_info")) }.onFailure { call.reject("Could not open settings") }
+        if (call.getBoolean("appInfo", false) == true) {
+            // The launcher route supplies the app's user and UID so Settings can show its overflow action.
+            runCatching {
+                context.getSystemService(LauncherApps::class.java)
+                    .startAppDetailsActivity(activity.componentName, Process.myUserHandle(), null, null)
+            }
+                .recoverCatching { activity.startActivity(appInfo().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                .onSuccess { call.resolve() }.onFailure { call.reject("Could not open settings") }
             return
         }
         val component = ComponentName(context, SakuNotificationListener::class.java).flattenToString()
         val detail = Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, component)
         runCatching { activity.startActivity(detail.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             .recoverCatching { activity.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-            .onSuccess { call.resolve(JSObject().put("opened", "listener")) }.onFailure { call.reject("Could not open settings") }
+            .onSuccess { call.resolve() }.onFailure { call.reject("Could not open settings") }
     }
 
     // Xiaomi's memory cleaner kills Saku, and without Autostart MIUI then refuses to restart the listener,

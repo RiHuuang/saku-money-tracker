@@ -190,14 +190,23 @@ function requestsFor(userId: string | undefined): SnapshotRequest {
     return response;
   };
 }
-export async function extractImportPage(userId: string, page: { month: string; source?: string; readingMode?: "transactions" | "summary" } & ({ kind: "text"; text: string } | { kind: "image"; image: string; pdfPage?: true })): Promise<{ rows: { date: string; dateEvidence: string; name: string; cleanName?: string; paymentMethod: string; amount: number; note?: string; check?: string; direction: "expense" | "income" | "unknown"; activity: "purchase" | "transfer" | "topup" | "card_payment" | "refund" | "income" | "fee" | "interest" | "pay_later" | "reward" | "pending" | "failed" | "unknown" }[]; bank?: string; summary?: { from: string; to: string; incoming: number; outgoing: number; categories?: { topup?: number; sendMoney?: number; merchant?: number } } }> {
+export async function extractImportPage(userId: string, page: { month: string; source?: string; readingMode?: "transactions" | "summary" } & ({ kind: "text"; text: string } | { kind: "image"; image: string; pdfPage?: true; ocrText?: string })): Promise<{ rows: { date: string; dateEvidence: string; name: string; cleanName?: string; paymentMethod: string; amount: number; note?: string; check?: string; direction: "expense" | "income" | "unknown"; activity: "purchase" | "transfer" | "topup" | "card_payment" | "refund" | "income" | "fee" | "interest" | "pay_later" | "reward" | "pending" | "failed" | "unknown" }[]; bank?: string; summary?: { from: string; to: string; incoming: number; outgoing: number; categories?: { topup?: number; sendMoney?: number; merchant?: number } } }> {
   const send = requestsFor(userId);
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout>;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { controller.abort(); reject(new Error("import_timeout")); }, 300_000);
+  });
   try {
-    return (await send("/v1/import/extract", { method: "POST", body: JSON.stringify(page) })).json();
+    return await Promise.race([
+      send("/v1/import/extract", { method: "POST", body: JSON.stringify(page), signal: controller.signal }).then((response) => response.json()),
+      deadline,
+    ]);
   } catch (error) {
+    if (controller.signal.aborted) throw new Error("import_timeout");
     if (error instanceof TypeError) throw new Error("Could not reach Saku Cloud. Check this device's connection and retry.");
     throw error;
-  }
+  } finally { clearTimeout(timer!); }
 }
 export async function signInGoogle(agreementVersion = AGREEMENT_VERSION): Promise<CloudState> {
   if (!native()) {

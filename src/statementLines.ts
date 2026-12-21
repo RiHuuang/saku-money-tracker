@@ -1,5 +1,7 @@
 import { normalizeMerchant } from "./merchants";
 import type { ImportRow } from "./importDraft";
+import { detectBank } from "../worker/banks.js";
+import type { ColoredAmount } from "./localStatementAI";
 
 // Deterministic reading of text bank statements, with no AI.
 //
@@ -9,11 +11,34 @@ import type { ImportRow } from "./importDraft";
 // AI reader, so this path can only ever save neurons, never add a misread amount.
 
 export type ParsedRow = Pick<ImportRow, "date" | "dateEvidence" | "name" | "cleanName" | "paymentMethod" | "amount" | "direction" | "activity" | "statementAccount" | "exactAmount" | "check" | "currency">;
-export type PageResult = { rows: ParsedRow[]; balance: number };
+export type PageResult = { rows: ParsedRow[]; balance: number; bank?: string };
 export type StatementTotals = { opening?: number; closing?: number };
 
 export function statementCurrency(text: string): string {
-  return text.match(/\bMATA\s+UANG\s*:\s*([A-Z]{3})\b/i)?.[1].toUpperCase() || "IDR";
+  const label = text.match(/\b(?:MATA\s+UANG|VALUTA)(?:\s*:\s*(RM|[A-Z]{3})\b|[ \t]+(RM|[A-Z]{3})[ \t]*\r?$)/im);
+  const currency = (label?.[1] || label?.[2])?.toUpperCase();
+  return currency === "RM" ? "MYR" : currency || "IDR";
+}
+
+export function isBriCmsStatement(text: string): boolean {
+  return /LAPORAN TRANSAKSI FINANSIAL/i.test(text) && /Created By Cash Management System/i.test(text);
+}
+
+export function isDanamonSavingsStatement(text: string): boolean {
+  return /\bCabang Danamon\b/i.test(text) && /\bIndonesian Rupiah\s*\(IDR\)/i.test(text)
+    && /^Tabungan\s*\/\s*Savings\s+/im.test(text);
+}
+
+export function isMandiriCashManagementStatement(text: string): boolean {
+  return /^Laporan Rekening Koran\s+\(Account Statement Report\)/im.test(text)
+    && /^Currency[ \t]+IDR[ \t]*$/im.test(text)
+    && /^Posting Date\s+Remark\s+(?:Reference No\s+)?Debit\s+Credit\s+Balance[ \t]*$/im.test(text);
+}
+
+const maybankConsolidatedClosing = /^Maybank[ \t]+Tabungan\/[ \t]*Tabungan[ \t]+iB[ \t]+IDR[ \t]+(\S+)[ \t]*$/im;
+
+export function isMaybankConsolidatedSavings(text: string): boolean {
+  return /\bRINGKASAN ALOKASI ASET\b/i.test(text) && maybankConsolidatedClosing.test(text);
 }
 
 export type TextPiece = { str: string; transform: number[]; width: number };
@@ -41,7 +66,7 @@ export function pageLines(items: readonly TextPiece[]): string[] {
 }
 
 const MONTHS: Record<string, number> = { jan: 1, januari: 1, january: 1, feb: 2, februari: 2, february: 2, mar: 3, maret: 3, march: 3, apr: 4, april: 4, mei: 5, may: 5, jun: 6, juni: 6, june: 6, jul: 7, juli: 7, july: 7, agu: 8, agt: 8, agustus: 8, aug: 8, august: 8, sep: 9, sept: 9, september: 9, okt: 10, oktober: 10, oct: 10, october: 10, nov: 11, november: 11, des: 12, desember: 12, dec: 12, december: 12 };
-const OPENING = /\b(?:saldo\s+awal|opening\s+balance|saldo\s+sebelumnya|beginning\s+balance|previous\s+balance)\b/i;
+const OPENING = /\b(?:saldo\s+(?:awal|sebelumnya|bulan\s+lalu)|opening\s+balance|beginning\s+balance|previous\s+balance)\b/i;
 const CLOSING = /\b(?:saldo\s+akhir|closing\s+balance|ending\s+balance)\b/i;
 const SUMMARY = /\b(?:mutasi\s+(?:cr|db|debet|kredit)|total\s+(?:mutasi|debit|kredit|credit|debet)|jumlah\s+(?:debit|kredit|mutasi))\b/i;
 const FOOTER = /\b(?:halaman|page\s+\d|bersambung|continued|keterangan|tanggal\s+transaksi|catatan|disclaimer|www\.|https?:)/i;
@@ -105,6 +130,43 @@ export function leadingDate(line: string, reviewMonth: string): { date: string; 
   return dated && { date: dated.date, evidence: dated.evidence, rest: dated.rest };
 }
 
+// Permata ME history prints an unsigned red/green amount immediately below its dated row.
+// Use exact local date, amount and ink evidence only when it identifies one cloud row unambiguously.
+export function applyPermataScreenDirections<T extends Pick<ImportRow, "date" | "amount" | "direction" | "activity" | "check">>(
+  cloudRows: T[], orderedText: string, colors: readonly ColoredAmount[], reviewMonth: string,
+): T[] {
+  const lines = orderedText.split(/\r?\n/);
+  const evidence = colors.flatMap((item) => {
+    const printedDate = lines[item.rowIndex - 1]?.trim() || "";
+    const date = /^\d{1,2}\/\d{1,2}\/\d{4}$/.test(printedDate) ? leadingDate(printedDate, reviewMonth) : null;
+    const printedAmount = /^IDR\s+(\d{1,3}(?:\.\d{3})*,\d{2})$/.exec(item.text);
+    const amount = printedAmount && moneyToken(printedAmount[1]);
+    if (!date || !amount || !lines[item.rowIndex]?.includes(item.text)) return [];
+    const rupiah = Math.round(amount.sen / 100);
+    return Number.isSafeInteger(rupiah) && rupiah > 0 ? [{ date: date.date, amount: rupiah, direction: item.direction }] : [];
+  });
+  return cloudRows.map((row) => {
+    const matches = evidence.filter((item) => item.date === row.date && item.amount === row.amount);
+    if (matches.length !== 1 || cloudRows.filter((item) => item.date === row.date && item.amount === row.amount).length !== 1 || matches[0].direction === row.direction) return row;
+    return { ...row, direction: matches[0].direction, activity: "unknown", check: "direction" };
+  });
+}
+
+// An explicit single-year month range can complete a scanned BNI row's abbreviated date.
+// Neither the selected review month nor an isolated account/reference year supplies evidence.
+export function dateFromStatementHeader(evidence: string, header: string, bank: string): string {
+  if (bank !== "bni" || detectBank(header) !== "bni") return "";
+  const periods = [...header.matchAll(/\b([a-z]{3,9})\s*[-–—]\s*([a-z]{3,9})\s+(20\d{2})\b/gi)];
+  if (periods.length !== 1 || new Set(header.match(/\b20\d{2}\b/g)).size !== 1) return "";
+  const [, start, end, year] = periods[0];
+  const from = MONTHS[start.toLowerCase()] || 0, to = MONTHS[end.toLowerCase()] || 0;
+  const row = evidence.trim().match(/^(\d{1,2})[ /.-]([a-z]{3,9}|\d{1,2})$/i);
+  if (!from || !to || to < from || !row) return "";
+  const month = MONTHS[row[2].toLowerCase()] || Number(row[2]);
+  if (!Number.isInteger(month) || month < from || month > to) return "";
+  return leadingDate(`${row[1]}/${month}/${year}`, `${year}-01`)?.date || "";
+}
+
 // Trailing money and direction markers: "… 50,000.00 DB 1,184,567.89".
 function trailing(rest: string) {
   const words = rest.split(/\s+/).filter(Boolean);
@@ -128,10 +190,13 @@ function trailing(rest: string) {
 export function statementTotals(text: string): StatementTotals {
   const totals: StatementTotals = {};
   for (const line of text.split("\n")) {
-    const kind = OPENING.test(line) ? "opening" : CLOSING.test(line) ? "closing" : "";
-    if (!kind) continue;
-    const words = line.trim().split(/\s+/);
-    const money = words.map(moneyToken).filter((value): value is NonNullable<typeof value> => !!value).slice(-1)[0];
+    const opening = line.match(OPENING);
+    const label = opening ?? line.match(CLOSING);
+    if (!label) continue;
+    const kind = opening ? "opening" : "closing";
+    // Maybank prints a second summary field on the same line as the opening balance.
+    const labeledAmount = line.slice(label.index! + label[0].length).match(/^\s*:\s*(?:(?:IDR|Rp\.?)\s+)?(\S+)/i);
+    const money = labeledAmount ? moneyToken(labeledAmount[1]) : line.trim().split(/\s+/).map(moneyToken).filter(Boolean).at(-1);
     if (!money) continue;
     const rupiah = Math.round((money.sign === -1 ? -money.sen : money.sen) / 100);
     if (kind === "opening" && totals.opening === undefined) totals.opening = rupiah;
@@ -141,6 +206,7 @@ export function statementTotals(text: string): StatementTotals {
 }
 
 const activityFor = (name: string, direction: "income" | "expense"): ImportRow["activity"] => {
+  if (/^(?:pengisian\s+celengan|penarikan\s+(?:dari\s+celengan|ke\s+tabungan\s+utama))\b/i.test(name)) return "transfer";
   if (/\b(?:biaya|adm(?:in)?|fee|pajak|tax|materai|meterai)\b/i.test(name)) return "fee";
   if (/\b(?:bunga|interest|bagi\s+hasil)\b/i.test(name)) return direction === "income" ? "interest" : "fee";
   if (/\bkartu\s+kredit\b|\bcredit\s+card\s+payment\b/i.test(name) && direction === "expense") return "card_payment";
@@ -154,10 +220,143 @@ const activityFor = (name: string, direction: "income" | "expense"): ImportRow["
  */
 export function parseStatementPage(text: string, reviewMonth: string, carry?: number): PageResult | null {
   if (statementCurrency(text) !== "IDR") return null;
-  if (/LAPORAN TRANSAKSI FINANSIAL/i.test(text) && /Britama|BRImo/i.test(text)) return parseBriPage(text, reviewMonth);
+  if (isJeniusStatementPage(text)) return parseJeniusPage(text, reviewMonth);
+  if (/^RINGKASAN REKENING MAYBANK TABUNGAN\b/im.test(text) && /^TRANSAKSI REKENING (?:MAYBANK )?TABUNGAN\b/im.test(text)) return parseMaybankSavingsPage(text, carry);
+  if ((/LAPORAN TRANSAKSI FINANSIAL/i.test(text) && /Britama|BRImo/i.test(text)) || isBriCmsStatement(text)) return parseBriStatement([text], reviewMonth)?.[0] ?? null;
   if (/Remaining Balance/i.test(text) && /bluAccount/i.test(text)) return parseBluPage(text, reviewMonth);
   if (/BANK STATEMENT|REKENING KORAN/i.test(text) && /END BALANCE \(IDR\)|SALDO AKHIR \(IDR\)/i.test(text)) return parseSeaBankPage(text, reviewMonth, carry);
-  return parseBalancePage(text, reviewMonth, carry);
+  const permataPeriod = text.match(/\bPeriode[ \t]+Laporan[ \t]*:?[ \t]*(\d{1,2} [A-Z]{3,9} 20\d{2})[ \t]*[-–][ \t]*(\d{1,2} [A-Z]{3,9} 20\d{2})\b/i);
+  if (permataPeriod && detectBank(text) === "permata") {
+    const start = leadingDate(permataPeriod[1], reviewMonth)?.date;
+    const end = leadingDate(permataPeriod[2], reviewMonth)?.date;
+    if (!start || !end || start > end) return null;
+    const read = parseBalancePage(text, start.slice(0, 7), carry);
+    return read && read.rows.every(row => row.date >= start && row.date <= end) ? read : null;
+  }
+  return parseSuperbankClosurePage(text, reviewMonth, carry) || parseBalancePage(text, reviewMonth, carry);
+}
+
+function parseMaybankSavingsPage(text: string, carry?: number): PageResult | null {
+  const table = text.match(/^(?:TGL\.|TANGGAL)[ \t]+KODE[ \t]+KETERANGAN[ \t]+DEBIT[ \t]+KREDIT[ \t]+SALDO[ \t]*\r?$/im);
+  if (!table || table.index === undefined) return null;
+  const summary = text.slice(0, table.index);
+  const opening = summary.match(/^SALDO AWAL[ \t]*:[ \t]*(\S+)/im)?.[1];
+  const closing = summary.match(/^SALDO AKHIR[ \t]*:[ \t]*(\S+)/im)?.[1];
+  const admin = summary.match(/^BIAYA ADMINISTRASI[ \t]*:[ \t]*(\S+)/im)?.[1];
+  const credit = summary.match(/^TOTAL\/JUMLAH TRANS\.[ \t]+KREDIT[ \t]*:[ \t]*(\d+)[ \t]*\/[ \t]*(\S+)/im);
+  const debit = summary.match(/^TOTAL\/JUMLAH TRANS\.[ \t]+DEBIT[ \t]*:[ \t]*(\d+)[ \t]*\/[ \t]*(\S+)/im);
+  if (!opening || !closing || !admin || !credit || !debit) return null;
+  const statementDate = summary.match(/\bTANGGAL REKENING[ \t]*:[ \t]*(\d{2}\/\d{2}\/20\d{2})/i)?.[1];
+  if (!statementDate) return null;
+  const month = statementDate.slice(-4) + "-" + statementDate.slice(3, 5);
+  const body = text.slice(table.index + table[0].length).split(/^Salinan Laporan Keuangan\b/im)[0];
+  const result = parseBalancePage(`SALDO AWAL ${opening}\n${body}\nSALDO AKHIR ${closing}`, month, carry);
+  if (!result) return null;
+  const credits = { count: 0, sen: 0 }, debits = { count: 0, sen: 0 };
+  let adminSen = 0;
+  for (const row of result.rows) {
+    const sen = Math.round(row.exactAmount! * 100);
+    if (row.direction === "expense" && /^GT01\s+BIAYA ADM\b/i.test(row.name)) adminSen += sen;
+    else {
+      const group = row.direction === "income" ? credits : debits;
+      group.count++;
+      group.sen += sen;
+    }
+  }
+  // Maybank prints account administration separately from its debit total.
+  return adminSen === moneyToken(admin)?.sen
+    && credits.count === Number(credit[1]) && credits.sen === moneyToken(credit[2])?.sen
+    && debits.count === Number(debit[1]) && debits.sen === moneyToken(debit[2])?.sen ? result : null;
+}
+
+export function isJeniusStatementPage(text: string) {
+  return /^E-STATEMENT\s+\p{L}+\s+20\d{2}\b/imu.test(text) && /^PT Bank SMBC Indonesia Tbk\b/im.test(text);
+}
+
+// Jenius resets the opening balance for each account. The main account prints
+// signed movements and section totals; savings can also print row balances.
+function parseJeniusPage(text: string, month: string): PageResult | null {
+  const rows: ParsedRow[] = [];
+  let account = "", balance: number | undefined, closing: number | undefined;
+  let credit = 0, debit = 0, expectedCredit: number | undefined, expectedDebit: number | undefined;
+  let lastRow: ParsedRow | undefined;
+  const readAmount = (raw: string) => moneyToken(/^[+-]?\d+$/.test(raw) ? raw + ".00" : raw);
+  for (const line of text.split("\n").map((line) => line.trim().replace(/\s+/g, " "))) {
+    const incoming = line.match(/^(.+?)\s+Transaksi Masuk\s*:\s*(\+?[\d.,]+)\b/i);
+    const outgoing = line.match(/\bTransaksi Keluar\s*:\s*(-?[\d.,]+)\b/i);
+    if (incoming) {
+      if (account) return null;
+      const heading = incoming[1];
+      account = /^Saldo Aktif IDR\b/i.test(heading) ? "Saldo Aktif" : heading.replace(/\s+Nomor Kartu$/i, "");
+      if (/^Saldo Aktif\b/i.test(heading) && account !== "Saldo Aktif") return null;
+      expectedCredit = readAmount(incoming[2])?.sen;
+      expectedDebit = undefined;
+      credit = 0; debit = 0;
+    }
+    if (outgoing && account) expectedDebit = readAmount(outgoing[1])?.sen;
+    const start = line.match(/^SALDO SEBELUMNYA ([\d.,]+)$/i);
+    if (start) {
+      if (!account || balance !== undefined || expectedCredit === undefined || expectedDebit === undefined) return null;
+      balance = readAmount(start[1])?.sen;
+      if (balance === undefined) return null;
+    }
+    const end = line.match(/^SALDO AKHIR ([\d.,]+)$/i);
+    if (end) {
+      if (balance === undefined || balance !== readAmount(end[1])?.sen || credit !== expectedCredit || debit !== expectedDebit) return null;
+      closing = balance;
+      account = ""; balance = undefined; lastRow = undefined;
+    }
+    const date = leadingDate(line, month);
+    if (!date) {
+      if (lastRow && /\b(?:Transfer Masuk|Transfer Keluar|Bifast Incoming|Bifast Outgoing)$/i.test(line)) lastRow.activity = "transfer";
+      continue;
+    }
+    const columns = date.rest.match(/^(.+?)\s+([+-][\d.,]+)(?:\s+([\d.,]+))?$/);
+    if (!account || balance === undefined || !columns) return null;
+    const amount = readAmount(columns[2]);
+    if (!amount?.sen) return null;
+    const direction = amount.sign === 1 ? "income" : "expense";
+    if (direction === "income") credit += amount.sen;
+    else debit += amount.sen;
+    balance += amount.sign * amount.sen;
+    if (columns[3] && balance !== readAmount(columns[3])?.sen) return null;
+    const name = columns[1].replace(/^\d{2}:\d{2}(?::\d{2})?\s+/, "").replace(/^\d{2}\s+(?=Bunga\b|Pajak\b)/i, "");
+    lastRow = { ...parsedRow(date.date, date.evidence, name, amount.sen, direction), statementAccount: account };
+    if (lastRow.activity === "purchase") lastRow.activity = "unknown";
+    rows.push(lastRow);
+  }
+  return !account && closing !== undefined ? { rows, balance: closing } : null;
+}
+
+// On closure Superbank prints the final zero balance on each row of the same posting.
+// Prove the complete Celengan section against its signed debit and credit totals.
+export function parseSuperbankClosurePage(text: string, month: string, carry?: number): PageResult | null {
+  if (!/\bPT Super Bank Indonesia\b/i.test(text) || statementCurrency(text) !== "IDR") return null;
+  const lines = text.split("\n").map((line) => line.replace(/\s+/g, " ").trim());
+  const totals = lines.filter((line) => /^-Rp\S+\s+\+Rp\S+\s+Rp0,00$/i.test(line));
+  if (totals.length !== 1) return null;
+  const [debit, credit] = totals[0].split(/\s+/).map(moneyToken);
+  if (!debit || !credit || debit.sen < credit.sen) return null;
+  const opening = debit.sen - credit.sen;
+  if (carry !== undefined && carry !== opening) return null;
+
+  const summaryIndex = lines.indexOf(totals[0]);
+  if (lines.slice(summaryIndex + 1).some((line) => leadingDate(line, month))) return null;
+  const transactions = lines.slice(0, summaryIndex).filter((line) => leadingDate(line, month));
+  const closure = transactions.slice(-3).map((line) => leadingDate(line, month)!);
+  const postingKinds = [/^Bunga Didapat \+Rp\S+ Rp0,00$/i, /^Pajak atas Bunga -Rp\S+ Rp0,00$/i, /^Penarikan ke Tabungan Utama -Rp\S+ Rp0,00$/i];
+  if (closure.length !== 3 || closure.some((row, i) => row.date !== closure[0].date || !postingKinds[i].test(row.rest))) return null;
+  transactions[transactions.length - 3] = transactions[transactions.length - 3].replace(/\s+Rp0,00$/i, "");
+  transactions[transactions.length - 2] = transactions[transactions.length - 2].replace(/\s+Rp0,00$/i, "");
+  const read = parseBalancePage(transactions.join("\n"), month, opening);
+  if (!read || read.balance !== 0) return null;
+  let incoming = 0, outgoing = 0;
+  for (const row of read.rows) {
+    const cents = Math.round(row.exactAmount! * 100);
+    if (row.direction === "income") incoming += cents; else outgoing += cents;
+    row.statementAccount = "Celengan";
+  }
+  return incoming === credit.sen && outgoing === debit.sen ? read : null;
 }
 
 function parseBalancePage(text: string, reviewMonth: string, carry?: number): PageResult | null {
@@ -168,9 +367,9 @@ function parseBalancePage(text: string, reviewMonth: string, carry?: number): Pa
   let open: (ParsedRow & { extra: string[] }) | null = null;
   for (const line of lines) {
     if (OPENING.test(line)) {
-      // The final BCA page repeats the document's opening in its summary.
+      // The final BCA and OCBC pages repeat the document's opening in their summaries.
       // Its closing is still checked below against the carried running balance.
-      if (rows.length && /^SALDO AWAL\s*:/i.test(line)) continue;
+      if (rows.length && /^SALDO AWAL(?:\s*\/\s*PREVIOUS BALANCE)?\s*:/i.test(line)) continue;
       const money = line.split(" ").map(moneyToken).filter(Boolean).slice(-1)[0];
       // No amount: a column title ("… Saldo Akhir"), not a balance. Rows still need a proven opening.
       if (!money) continue;
@@ -248,6 +447,162 @@ function parsedRow(date: string, evidence: string, name: string, sen: number, di
   return { date, dateEvidence: evidence, name: name.slice(0, 100), cleanName: normalizeMerchant(name).slice(0, 60), paymentMethod: "", amount: Math.round(sen / 100), exactAmount: sen / 100, direction, activity: activityFor(name, direction) };
 }
 
+export function parseMandiriCashManagement(pages: readonly (readonly TextPiece[])[], cover: string): PageResult[] | null {
+  if (!isMandiriCashManagementStatement(cover) || !pages.some(page => page.some(item => /\bMCM\b/.test(item.str)))) return null;
+  const period = cover.match(/^Period[ \t]+(\d{1,2} [A-Za-z]{3} 20\d{2})\s*[-–]\s*(\d{1,2} [A-Za-z]{3} 20\d{2})\s*$/im);
+  const start = period && leadingDate(period[1], "2000-01")?.date;
+  const end = period && leadingDate(period[2], "2000-01")?.date;
+  const opening = moneyToken(cover.match(/^Opening Balance[ \t]+(\S+)[ \t]*$/im)?.[1] || "");
+  if (!start || !end || start > end || !opening) return null;
+
+  const header = pages[0].find(item => item.str.trim() === "Remark");
+  if (!header) return null;
+  const labelX = (label: string) => pages[0].find(item => item.str.trim() === label
+    && Math.abs(item.transform[5] - header.transform[5]) <= 9)?.transform[4];
+  const remark = header.transform[4], reference = labelX("Reference"), debitX = labelX("Debit");
+  const creditX = labelX("Credit"), balanceX = labelX("Balance");
+  if (reference === undefined || debitX === undefined || creditX === undefined || balanceX === undefined
+    || !(remark < reference && reference < debitX && debitX < creditX && creditX < balanceX)) return null;
+
+  const footer = pageLines(pages[pages.length - 1]).join("\n");
+  const footerToken = (label: string) => footer.match(new RegExp(`^${label}[ \\t]+(\\S+)[ \\t]*$`, "im"))?.[1] || "";
+  const closing = moneyToken(footerToken("Closing Balance"));
+  const totalDebit = moneyToken(footerToken("Total Amount Debited")), totalCredit = moneyToken(footerToken("Total Amount Credited"));
+  const debitCount = footerToken("No of Debit"), creditCount = footerToken("No of Credit");
+  if (!closing || !totalDebit || !totalCredit || totalDebit.sign === -1 || totalCredit.sign === -1
+    || !/^\d+$/.test(debitCount) || !/^\d+$/.test(creditCount)) return null;
+
+  let balance = opening.sen * (opening.sign || 1);
+  let debits = 0, credits = 0, totalOut = 0, totalIn = 0;
+  const results: PageResult[] = [];
+  // The PDF emits each transaction in column order. Its wrapped remark can sit above and below the posting date.
+  for (const items of pages) {
+    const rows: ParsedRow[] = [];
+    let transaction: { date: string; evidence: string; parts: TextPiece[]; debit?: number; credit?: number } | undefined;
+    for (const item of items) {
+      const x = item.transform[4], value = item.str.trim();
+      if (!value) continue;
+      if (x < remark - 3 && /^\d{2}\/\d{2}\/20\d{2}\b/.test(value)) {
+        const dated = leadingDate(value, end.slice(0, 7));
+        if (transaction || !dated || dated.date < start || dated.date > end) return null;
+        transaction = { ...dated, parts: [] };
+      } else if (transaction && x >= remark - 3 && x < reference - 3) {
+        transaction.parts.push(item);
+      } else if (transaction && x >= debitX - 3) {
+        const amount = moneyToken(value);
+        if (!amount) return null;
+        if (x < creditX - 3) {
+          if (transaction.debit !== undefined || amount.sign === -1) return null;
+          transaction.debit = amount.sen;
+        } else if (x < balanceX - 3) {
+          if (transaction.credit !== undefined || amount.sign === -1) return null;
+          transaction.credit = amount.sen;
+        } else {
+          const { date, evidence, parts, debit, credit } = transaction;
+          if (debit === undefined || credit === undefined || !!debit === !!credit || !parts.length) return null;
+          balance += credit - debit;
+          if (balance !== amount.sen * (amount.sign || 1)) return null;
+          debits += Number(!!debit);
+          credits += Number(!!credit);
+          totalOut += debit;
+          totalIn += credit;
+          rows.push(parsedRow(date, evidence, pageLines(parts).join(" "), debit || credit, debit ? "expense" : "income"));
+          transaction = undefined;
+        }
+      }
+    }
+    if (transaction) return null;
+    results.push({ rows, balance, bank: "mandiri" });
+  }
+  return debits + credits > 0 && debits === Number(debitCount) && credits === Number(creditCount)
+    && totalOut === totalDebit.sen && totalIn === totalCredit.sen && balance === closing.sen * (closing.sign || 1) ? results : null;
+}
+
+export function parseMaybankConsolidatedSavings(pages: readonly string[]): PageResult[] | null {
+  const cover = pages[0] || "";
+  if (!isMaybankConsolidatedSavings(cover)) return null;
+  const period = cover.match(/Periode[ \t]+Laporan[ \t]*:[ \t]*(\d{1,2})(?:\/(\d{2})\/(20\d{2}))?\s*[-–]\s*(\d{2}\/\d{2}\/20\d{2})\b/i);
+  if (!period) return null;
+  const end = leadingDate(period[4], "2000-01")?.date;
+  const start = end && leadingDate(`${period[1]}/${period[2] || end.slice(5, 7)}/${period[3] || end.slice(0, 4)}`, end.slice(0, 7))?.date;
+  const closing = moneyToken(cover.match(maybankConsolidatedClosing)?.[1] || "");
+  if (!start || !end || start > end || !closing) return null;
+
+  let balance: number | undefined;
+  let debit = 0, credit = 0, adjustmentNet = 0, verifiedTotals = false;
+  const results: PageResult[] = [];
+  for (const page of pages) {
+    const rows: ParsedRow[] = [];
+    for (const raw of page.split("\n")) {
+      const line = raw.trim();
+      const opening = line.match(/^Saldo Awal\s*:?\s+(\S+)$/i);
+      if (opening) {
+        const amount = moneyToken(opening[1]);
+        if (!amount || balance !== undefined) return null;
+        balance = amount.sen * (amount.sign || 1);
+        continue;
+      }
+      if (balance === undefined) continue;
+      const total = line.match(/^Total[ \t]+(\S+)[ \t]+(\S+)$/i);
+      if (total) {
+        if (verifiedTotals || moneyToken(total[1])?.sen !== debit || moneyToken(total[2])?.sen !== credit) return null;
+        verifiedTotals = true;
+        continue;
+      }
+      if (!/^\d{2}\/\d{2}\/20\d{2}\b/.test(line)) continue;
+      const date = leadingDate(line, end.slice(0, 7));
+      if (!date || date.date < start || date.date > end || verifiedTotals) return null;
+      const columns = date.rest.match(/^(.+?)\s+(\S+)\s+(\S+)\s+(\S+)$/);
+      if (!columns) return null;
+      const [, name, debitText, creditText, balanceText] = columns;
+      const out = moneyToken(debitText), incoming = moneyToken(creditText), printed = moneyToken(balanceText);
+      if (!out || !incoming || !printed || !!out.sen === !!incoming.sen || (out.sen && out.sign !== -1) || incoming.sign === -1) return null;
+      const change = incoming.sen - out.sen;
+      debit += out.sen;
+      credit += incoming.sen;
+      if (/^INTEREST ADJUST (?:DR|CR)$/i.test(name)) {
+        if (printed.sen || /DR$/i.test(name) !== (change < 0)) return null;
+        adjustmentNet += change;
+        continue;
+      }
+      balance += change;
+      if (balance !== printed.sen * (printed.sign || 1)) return null;
+      rows.push(parsedRow(date.date, date.evidence, name, incoming.sen || out.sen, change > 0 ? "income" : "expense"));
+    }
+    results.push({ rows, balance: balance ?? 0 });
+  }
+  // The statement includes these zero-balance adjustments in its movement totals.
+  // Only exclude them after the posted balance chain and both printed totals agree.
+  return verifiedTotals && adjustmentNet === 0 && balance === closing.sen * (closing.sign || 1) && results.some(page => page.rows.length) ? results : null;
+}
+
+export function parseDanamonSavingsStatement(pages: readonly string[], month: string): PageResult[] | null {
+  const first = pages[0] || "";
+  if (!isDanamonSavingsStatement(first)) return null;
+  const summary = first.match(/^Tabungan[ \t]*\/[ \t]*Savings[ \t]+(\S+)[ \t]+(\S+)[ \t]+(\S+)[ \t]+(\S+)[ \t]*\r?$/im);
+  const details = first.search(/^Rincian\b/im);
+  if (!summary || details < 0) return null;
+  const [opening, printedDebit, printedCredit, closing] = summary.slice(1).map(moneyToken);
+  if (!opening || !printedDebit || !printedCredit || !closing || opening.sen - printedDebit.sen + printedCredit.sen !== closing.sen) return null;
+  let balance = opening.sen, debit = 0, credit = 0;
+  const results: PageResult[] = [];
+  for (const [index, page] of pages.entries()) {
+    if (statementCurrency(page) !== "IDR") return null;
+    const body = index === 0 ? page.slice(details) : page;
+    const read = parseBalancePage(body, month, balance);
+    if (!read && body.split("\n").some(line => leadingDate(line.trim(), month))) return null;
+    if (read) {
+      for (const row of read.rows) {
+        if (row.direction === "income") credit += Math.round(row.exactAmount! * 100);
+        else debit += Math.round(row.exactAmount! * 100);
+      }
+      balance = read.balance;
+    }
+    results.push(read ?? { rows: [], balance });
+  }
+  return debit === printedDebit.sen && credit === printedCredit.sen && balance === closing.sen ? results : null;
+}
+
 function parseBluPage(text: string, month: string): PageResult | null {
   const lines = text.split("\n").map((v) => v.trim());
   const summary = (label: string) => {
@@ -310,30 +665,38 @@ function parseSeaBankPage(text: string, month: string, carry?: number): PageResu
   return rows.length ? { rows, balance } : null;
 }
 
-// BRI prints the opening balance in the footer and separate debit/credit columns.
-// Prove every running balance and both printed totals before accepting the page.
-function parseBriPage(text: string, reviewMonth: string): PageResult | null {
-  const lines = text.split("\n").map((line) => line.trim());
-  const summary = lines.findIndex((line) => /^Opening Balance Total Debit Transaction Total Credit Transaction Closing Balance$/i.test(line));
-  const totals = lines[summary + 1]?.split(/\s+/).map(moneyToken);
-  if (summary < 0 || totals?.length !== 4 || totals.some((v) => !v)) return null;
+// BRI prints separate debit and credit columns and totals on the last page.
+// Prove every running balance and both printed totals before accepting any rows.
+export function parseBriStatement(pages: readonly string[], reviewMonth: string): PageResult[] | null {
+  const finalLines = (pages.at(-1) ?? "").split("\n").map((line) => line.trim());
+  const summary = finalLines.findIndex((line) => /^(?:Opening Balance Total Debit Transaction Total Credit Transaction Closing Balance|Saldo Awal Total Transaksi Debet Total Transaksi Kredit Saldo Akhir)$/i.test(line));
+  const valuesLine = finalLines.slice(summary + 1, summary + 3).find((line) => /^[-\d.,]+(?:\s+[-\d.,]+){3}$/.test(line));
+  const totals = valuesLine?.split(/\s+/).map(moneyToken);
+  if (summary < 0 || !totals || totals.some((value) => !value) || pages.some((text) => statementCurrency(text) !== "IDR")) return null;
   let balance = totals[0]!.sen, debit = 0, credit = 0;
-  const rows: ParsedRow[] = [];
-  for (const line of lines.slice(0, summary)) {
-    const dated = leadingDate(line, reviewMonth);
-    if (!dated) continue;
-    const match = dated.rest.match(/^\d{2}:\d{2}:\d{2}\s+(.+?)\s+(\S+)\s+(\S+)\s+(\S+)$/);
-    if (!match) return null;
-    const values = match.slice(2).map(moneyToken);
-    if (values.some((v) => !v)) return null;
-    const [out, incoming, closing] = values.map((v) => v!.sen);
-    if ((out > 0) === (incoming > 0) || balance - out + incoming !== closing) return null;
-    balance = closing; debit += out; credit += incoming;
-    const direction = incoming ? "income" : "expense";
-    const name = match[1].replace(/\s+\d{7}$/, "").trim().slice(0, 100);
-    rows.push({ date: dated.date, dateEvidence: dated.evidence, name, cleanName: normalizeMerchant(name).slice(0, 60), paymentMethod: "", amount: Math.round((out || incoming) / 100), direction, activity: activityFor(name, direction) });
+  const result: PageResult[] = [];
+  for (const [index, text] of pages.entries()) {
+    const rows: ParsedRow[] = [];
+    const lines = index === pages.length - 1 ? finalLines.slice(0, summary) : text.split("\n");
+    for (const line of lines) {
+      const dated = leadingDate(line.trim(), reviewMonth);
+      if (!dated) continue;
+      const match = dated.rest.match(/^\d{2}:\d{2}:\d{2}\s+(.+?)\s+(\S+)\s+(\S+)\s+(\S+)$/);
+      if (!match) return null;
+      const values = match.slice(2).map(moneyToken);
+      if (values.some((value) => !value || value.sign === -1)) return null;
+      const [out, incoming, closing] = values.map((value) => value!.sen);
+      if ((out > 0) === (incoming > 0) || balance - out + incoming !== closing) return null;
+      balance = closing;
+      debit += out;
+      credit += incoming;
+      const direction = incoming ? "income" : "expense";
+      const name = match[1].replace(/\s+\d{7}$/, "").trim().slice(0, 100);
+      rows.push({ date: dated.date, dateEvidence: dated.evidence, name, cleanName: normalizeMerchant(name).slice(0, 60), paymentMethod: "", amount: Math.round((out || incoming) / 100), direction, activity: activityFor(name, direction) });
+    }
+    result.push({ rows, balance });
   }
-  return rows.length && debit === totals[1]!.sen && credit === totals[2]!.sen && balance === totals[3]!.sen ? { rows, balance } : null;
+  return result.some(({ rows }) => rows.length) && debit === totals[1]!.sen && credit === totals[2]!.sen && balance === totals[3]!.sen ? result : null;
 }
 
 // Jago prints a separate complete balance chain for each pocket, often across pages.

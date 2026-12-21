@@ -148,7 +148,33 @@ try {
   globalThis.fetch = async () => Response.json({ pendingToken: "malformed" }, { status: 202 });
   await assert.rejects(cloud.signInGoogle(), /Invalid Google sign-in response/);
   assert.equal(saveCount, savedBeforeLogin + 1);
-  console.log("Cloud client: concurrent refresh, account-switch protection, separate Sheet refresh, and Sheet outage recovery passed");
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (callback, ms, ...args) => realSetTimeout(callback, ms === 300_000 ? 5 : ms, ...args);
+  try {
+    const page = { kind: "text", month: "2026-12", text: "Statement page" };
+    for (const held of ["headers", "body"]) {
+      let calls = 0, aborted = false;
+      globalThis.fetch = async (url, options) => {
+        assert.ok(url.endsWith("/v1/import/extract"));
+        calls++;
+        const error = () => { aborted = true; return new DOMException("Aborted", "AbortError"); };
+        if (options.signal.aborted) throw error();
+        if (held === "headers") return new Promise((_resolve, reject) => options.signal.addEventListener("abort", () => reject(error()), { once: true }));
+        return new Response(new ReadableStream({ start(controller) {
+          options.signal.addEventListener("abort", () => controller.error(error()), { once: true });
+        } }));
+      };
+      await assert.rejects(cloud.extractImportPage(state.user.id, page), /import_timeout/);
+      assert.equal(aborted, true, `a stalled response ${held} must be cancelled`);
+      assert.equal(calls, 1, "a timed-out import must not automatically retry");
+    }
+    let successSignal;
+    globalThis.fetch = async (_url, options) => { successSignal = options.signal; return Response.json({ rows: [] }); };
+    assert.deepEqual(await cloud.extractImportPage(state.user.id, page), { rows: [] });
+    await new Promise(resolve => realSetTimeout(resolve, 15));
+    assert.equal(successSignal.aborted, false, "successful JSON consumption clears its deadline");
+  } finally { globalThis.setTimeout = realSetTimeout; }
+  console.log("Cloud client: refresh races, account-switch protection, Sheet recovery, and bounded import headers/body with no automatic retry passed");
 } finally {
   globalThis.fetch = originalFetch;
   delete globalThis.sakuSessionFixture;

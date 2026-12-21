@@ -195,9 +195,14 @@ export const prepareBcaRow = (row: ImportRow, data: Data, account: string): Impo
 export function prepareImportRow(row: ImportRow, data: Data, account: string, options: { checkLedger?: boolean } = {}): ImportRow {
   let next = { ...row };
   if (next.activity === "topup") {
-    const pattern = walletPatterns[(next.paymentMethod || "").toLocaleLowerCase("id-ID").replace(/\s/g, "")];
+    const namedDestination = next.direction === "expense"
+      ? next.name.match(/\b(?:top[\s-]*up|isi\s+saldo)\s+(dana|go[- ]?pay|ovo|shopee\s?pay|flazz)\b/i)?.[1]
+      : undefined;
+    const wallet = next.paymentMethod?.trim() || namedDestination || "";
+    const pattern = walletPatterns[wallet.toLocaleLowerCase("id-ID").replace(/[\s-]/g, "")];
     const wallets = pattern ? data.accounts.filter((name) => name !== account && pattern.test(name)) : [];
-    next = wallets.length === 1 ? { ...next, counterparty: wallets[0] } : next.direction === "income" || options.checkLedger === false ? next : { ...next, activity: "purchase" };
+    if (wallets.length === 1) next.counterparty = wallets[0];
+    else if (!namedDestination && next.direction === "expense" && options.checkLedger !== false) next.activity = "purchase";
   }
   if (next.activity === "card_payment") {
     const bank = bankOfAccount(account) || "bca";
@@ -211,7 +216,8 @@ export function prepareImportRow(row: ImportRow, data: Data, account: string, op
   if (recorded) return { ...next, alreadyInSaku: true, decision: "skip" };
   const confident = !next.check && validDate(next.date) && validAmount(next.amount) && next.direction !== "unknown" && next.activity !== "unknown";
   // Money from someone else always gets a look; spending, card payments and own top-ups can go straight in.
-  const ready = confident && next.direction === "expense" && (next.activity !== "purchase" || next.amount < 1_000_000);
+  const ready = confident && next.direction === "expense" && (next.activity !== "purchase" || next.amount < 1_000_000)
+    && (next.activity !== "topup" || !!next.counterparty);
   return { ...next, decision: ready ? "ready" : "later" };
 }
 

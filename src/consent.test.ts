@@ -121,3 +121,22 @@ test("another device cannot restore a withdrawn receipt from a cached or pending
   await first.grant("u", purpose);
   assert.equal(server.state.get(key), true);
 });
+
+test("an offline re-enable stops showing on after a withdrawn receipt is refused", async () => {
+  const storage = memory(), { server, send } = fakeServer();
+  const purpose = "merchant_tidy", key = "u|merchant_tidy";
+  const first = createConsentStore(() => storage, send);
+  await first.grant("u", purpose);
+  await first.withdraw("u", purpose);
+  server.offline = true;
+  await assert.rejects(first.grant("u", purpose), /offline/);
+
+  server.offline = false;
+  const reopened = createConsentStore(() => storage, send);
+  await reopened.retry("u");
+  assert.equal(reopened.isOn("u", purpose), false);
+  assert.equal(server.state.get(key), false);
+  await assert.rejects(reopened.ensure("u", purpose), /consent_required/);
+  await reopened.grant("u", purpose);
+  assert.equal(server.state.get(key), true);
+});
