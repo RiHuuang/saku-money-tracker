@@ -1,6 +1,16 @@
 # Saku production release
 
-## Current direct APK release — November 21
+## Current direct APK release — December 21, 2026
+
+Saku 2.7.0 / build 19 includes the verified statement-reading, local OCR, notification-reader recovery, reconciliation, accessibility, and privacy updates from [PR #85](https://github.com/RiHuuang/saku-money-tracker/pull/85), incorporating the original Claude work and subsequent Codex/Gemini fixes. GitHub CI passed. The merged source is `84c6670dd7a1e8556e3b791e42616672e7159a62`; production Worker version `c4890fb6-7199-4251-b2d7-680a754add74` serves the merged app with enforced CSP. All 75 public build assets matched production; health, privacy, terms and account deletion returned 200; the unauthenticated profile request returned 401.
+
+The signed Direct APK is `output/master-plan-verification/saku-2.7.0-build19-release.apk`, 18,778,012 bytes, SHA-256 `0a05481bd1b278a5c9e6c800f94fa291a347abddd6a815aa6638f51a8a33acfd`. Package `id.saku.money`, ARM64, versionName `2.7.0`, versionCode 19, same release certificate SHA-1 `02:90:A5:5A:B9:24:7C:D1:DA:EA:CE:94:8F:48:BC:26:A8:0D:9F:33`. APK signature and payload verified. The live manifest retains minimum supported build 17. Both `/download/android/19.apk` and `/download/saku.apk` match the signed local APK byte-for-byte. The official landing download link points to the latter.
+
+Production ledger preservation was verified across all four accounts. Three accounts remained unchanged. One account synced from revision 402 to 403 with two added transactions; the prior immutable snapshot and new snapshot matched their recorded hashes, all 608 existing transactions were identical, none were removed, and pockets were unchanged. Across all accounts, all 753 pre-release transactions were preserved and the total increased to 755 through the concurrent sync. Release operations did not write ledger data.
+
+The original verification checklist recorded 28/31 applicable gates passed. At the owner's direction, Android Go device UI, the final complete Samsung One UI 7 recovery scenario and six banks' full representative merchant-name coverage were deferred. The unverified banks remain beta. Full regression, production build, Direct assembly, lint and native unit tests passed. Google Play was skipped. Physical installation/upgrade of the signed build has not been verified.
+
+### Previous 2.6.0 release — November 21
 
 Saku 2.6.0 / build 18 ships the six reviewed UX updates from pull requests [#77](https://github.com/RiHuuang/saku-money-tracker/pull/77) through [#82](https://github.com/RiHuuang/saku-money-tracker/pull/82): clearer accounts and pockets, simpler forms and navigation, and early payment for repeating bills. The final merged source is `c46654db80aa05e46e50275d40769f355d9a2b3f`. It was verified on Stage as Worker version `1251763e-7bc3-4435-8a54-0f67c22093b2`, then deployed to production as Worker version `e4cf8c1a-cae2-4762-8334-9ea9cf55e506`. The public landing service is version `6cf11532-5baf-43ea-820d-b773a25b0181`.
 
