@@ -1,14 +1,64 @@
 import { compareStatementSummary } from "./statementEvidence";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { accountForBank, bankOfAccount, detectBank, mentionsAccount } from "../worker/banks.js";
+import { accountForBank, bankOfAccount, detectBank, detectScreenshotBank, mentionsAccount } from "../worker/banks.js";
 import { emptyData, type Transaction } from "./domain";
 import type { ImportRow } from "./importDraft";
+import { suggestImportDecision } from "./importTransactions";
 import { learnMerchant } from "./merchants";
 import { analyzeStatement, applyVerdict, balanceMismatch, type MatchRow } from "./statementMatch";
-import { moneyToken, parseStatementPage, statementTotals } from "./statementLines";
+import { applyPermataScreenDirections, dateFromStatementHeader, leadingDate, moneyToken, pageLines, parseDanamonSavingsStatement, parseStatementPage, statementCurrency, statementTotals } from "./statementLines";
 
 const data = emptyData();
+test("the real Batam BNI scanned header identifies its bank without transfer mentions", () => {
+  assert.equal(detectBank("BNI - Rekening Koran, Januari - Desember 2024\nTRANS\n31 Jan"), "bni");
+  assert.equal(detectBank("Transfer ke BNI"), "");
+});
+test("printed full bank names do not require a legal-company prefix", () => {
+  for (const [name, bank] of [["Bank Syariah Indonesia", "bsi"], ["Bank Mandiri", "mandiri"], ["Bank Negara Indonesia", "bni"]]) {
+    for (const prefix of ["", "PT ", "PT. "]) assert.equal(detectBank(`${prefix}${name} - Rekening Koran, Juni 2025`), bank);
+  }
+  assert.equal(detectBank("Transfer ke BSI"), "");
+  assert.equal(detectBank("Transfer ke Bank Syariah Indonesia"), "");
+  assert.equal(detectBank("Bank Mandiri"), "");
+});
+test("BNI abbreviated dates use only an explicit printed single-year period", () => {
+  const header = "BNI - Rekening Koran, Januari - Desember 2024\nTRANS\n31 Jan";
+  assert.equal(dateFromStatementHeader("31 Jan", header, "bni"), "2024-01-31");
+  assert.equal(dateFromStatementHeader("29 Feb", header, "bni"), "2024-02-29");
+  assert.equal(dateFromStatementHeader("29/02", header, "bni"), "2024-02-29");
+  assert.equal(dateFromStatementHeader("31 Dec", header, "bni"), "2024-12-31");
+  for (const evidence of ["31 Feb", "PEND", "Kemarin", "31 Jan 2024", "31 Jan 2025"]) assert.equal(dateFromStatementHeader(evidence, header, "bni"), "");
+  for (const unproven of ["BNI 2024", header.replace("2024", "2025"), header + "\nPrinted 2026", header.replace("Januari", "Desember").replace("Desember 2024", "Januari 2024")]) assert.equal(dateFromStatementHeader("29 Feb", unproven, "bni"), "");
+  assert.equal(dateFromStatementHeader("31 Jan", header.replace("Januari", "Maret"), "bni"), "");
+  assert.equal(dateFromStatementHeader("31 Jan", header, "bca"), "");
+});
+test("real wallet screenshot issuer cues distinguish the app from a counterparty", () => {
+  assert.equal(detectScreenshotBank("( Riwayat Transaksi\nSemua Tanggal v Semua v\nSemua Berhasil Sedang Dipr.. Gagal\nJuli 2024\nHome Finance QRIS History Me"), "shopeepay");
+  assert.equal(detectScreenshotBank("OVO\nHome Deals Finan.. Wallet History\n07 MEI 2018"), "ovo");
+  assert.equal(detectScreenshotBank("Detail Transaksi\nIndihome Sukses\nDetail Transaksi\nNominal\nBiaya Admin\nTotal\nMetode Pembayaran\nLinkAja\nLinkAja RECEIPT. pdf Buka"), "linkaja");
+  assert.equal(detectScreenshotBank("Riwayat Transaksi\nShopeeFood\nPembayaran"), "");
+  assert.equal(detectScreenshotBank("Detail Transaksi\nMetode Pembayaran\nLinkAja"), "");
+  assert.equal(detectScreenshotBank("Bank statement\nTransfer to OVO\nPayment"), "");
+  assert.equal(detectScreenshotBank("E Mutasi Rekening\nTipe Rekening PERMATA ME\nSaldo\n24/02/2019\nIDR 1.000.000,00"), "permata");
+  assert.equal(detectScreenshotBank("Mutasi Rekening\nTransfer to PERMATA ME\nSaldo"), "");
+});
+test("real Permata screen locally corrects the two misread red amounts and flags the disagreement", () => {
+  const text = "E Mutasi Rekening\nTipe Rekening PERMATA ME\nSaldo\n24/02/2019\nIDR 1.000.000,00\n25/02/2019\nIDR 500.000,00";
+  const colors = [
+    { rowIndex: 4, text: "IDR 1.000.000,00", direction: "expense" as const },
+    { rowIndex: 6, text: "IDR 500.000,00", direction: "expense" as const },
+  ];
+  const rows = [
+    { date: "2019-02-24", amount: 1000000, direction: "income" as ImportRow["direction"], activity: "income" as ImportRow["activity"] },
+    { date: "2019-02-25", amount: 500000, direction: "income" as ImportRow["direction"], activity: "income" as ImportRow["activity"] },
+  ];
+  const corrected = applyPermataScreenDirections(rows, text, colors, "2019-02");
+  assert.deepEqual(corrected.map((row) => row.direction), ["expense", "expense"]);
+  assert.deepEqual(corrected.map((row) => row.activity), ["unknown", "unknown"]);
+  assert.deepEqual(applyPermataScreenDirections([rows[0], rows[0]], text, colors, "2019-02"), [rows[0], rows[0]]);
+  assert.deepEqual(applyPermataScreenDirections(rows, text.replace("24/02/2019", "24/02"), colors, "2019-02")[0], rows[0]);
+});
 data.name = "Rina Wulandari";
 data.accounts = ["BCA", "Jago", "Cash", "DANA"];
 const tx = (patch: Partial<Transaction>): Transaction => ({ id: "t1", name: "Coffee", amount: 50_000, type: "expense", date: "2026-10-10", pocketId: "", account: "BCA", note: "", ...patch });
@@ -17,6 +67,8 @@ const verdict = (analysis: ReturnType<typeof analyzeStatement>, id: string) => a
 
 test("banks: statements, accounts and descriptions resolve to the right bank", () => {
   assert.equal(detectBank("PT BANK CENTRAL ASIA Tbk\nREKENING TAHAPAN"), "bca");
+  assert.equal(detectBank("REKENING KARTU KREDIT\nSISA KREDIT\nPT BANK CENTRAL ASIA TBK"), "bca");
+  assert.equal(detectBank("PT BANK CENTRAL ASIA TBK\nREKENING KORAN KPR\nSISA KREDIT"), "");
   assert.equal(detectBank("blu by BCA Digital\nRiwayat transaksi BCA"), "blu", "blu prints BCA too, and is checked first");
   assert.equal(detectBank("PT Bank Jago Tbk\nTransfer ke BCA"), "jago", "the header decides, not a transfer line");
   assert.equal(detectBank("PT Bank SeaBank Indonesia"), "seabank");
@@ -25,7 +77,13 @@ test("banks: statements, accounts and descriptions resolve to the right bank", (
   assert.equal(detectBank("REKENING TAHAPAN XPRESI\nTransfer BANK JAGO"), "bca", "the BCA title identifies a statement without a text logo");
   assert.equal(detectBank("bluAccount\nDana masuk BANK JAGO\nBCA Digital"), "blu", "blu's header wins over a transfer bank");
   assert.equal(detectBank("PT Espay Debit Indonesia Koe"), "dana");
-  assert.equal(detectBank("Bank Mandiri rekening koran"), "");
+  assert.equal(detectBank("Bank Mandiri rekening koran"), "", "a bank's name alone, as in a transfer line, names no statement");
+  assert.equal(detectBank("PT Bank Danamon Indonesia Tbk\nTransfer ke DANA riwayat"), "danamon");
+  assert.equal(bankOfAccount("Mandiri Syariah"), "bsi", "BSI is checked before Mandiri");
+  assert.equal(bankOfAccount("Livin Mandiri"), "mandiri");
+  assert.equal(bankOfAccount("OVO Nabung"), "superbank", "OVO Nabung is a Superbank account");
+  assert.equal(bankOfAccount("OVO"), "ovo");
+  assert.equal(bankOfAccount("Danamon"), "danamon", "not the DANA wallet");
   assert.equal(bankOfAccount("BCA Utama"), "bca");
   assert.equal(bankOfAccount("blu BCA"), "blu");
   assert.equal(bankOfAccount("Dana Darurat"), "", "an emergency fund is not the DANA wallet");
@@ -184,6 +242,163 @@ test("a text statement whose running balance proves every row is read without AI
   assert.deepEqual(statementTotals(bcaPage), { opening: 2_000_000, closing: 2_704_500 });
 });
 
+test("statement totals use the labeled Maybank balance instead of the adjacent summary field", () => {
+  const savings = "SALDO AWAL : 0,00 SALDO RATA RATA : 6.774,90\nSALDO AKHIR : 1,00";
+  const giro = "SALDO AWAL : 2,000,000.00 SALDO RATA RATA : 170,809,179.00\nSALDO AKHIR : 138,699,560.00";
+  assert.deepEqual(statementTotals(savings), { opening: 0, closing: 1 });
+  assert.deepEqual(statementTotals(giro), { opening: 2_000_000, closing: 138_699_560 });
+});
+
+test("Danamon's previous-month balance anchors rows with transaction and value dates", () => {
+  const page = [
+    "SALDO BULAN LALU 301,358.49",
+    "01/03 01/03 Transfer 130,000.00 171,358.49",
+    "01/03 01/03 Transfer 20,000.00 151,358.49",
+    "01/03 01/03 BERS TRF FEE 7,500.00 143,858.49",
+  ].join("\n");
+  const result = parseStatementPage(page, "2021-03");
+  assert.deepEqual(result?.rows.map(({ date, amount, direction }) => [date, amount, direction]), [
+    ["2021-03-01", 130_000, "expense"],
+    ["2021-03-01", 20_000, "expense"],
+    ["2021-03-01", 7_500, "expense"],
+  ]);
+  assert.equal(result?.balance, 14_385_849);
+  assert.equal(statementTotals(page).opening, 301_358);
+  assert.equal(parseStatementPage(page.replace("151,358.49", "151,359.49"), "2021-03"), null);
+});
+
+test("OCBC's bilingual summary repeats the document opening and proves the final balance", () => {
+  const page = [
+    "31/03 31/03 Biaya Adm 3,000.00 D 162,612.41",
+    "Saldo Awal / Previous Balance : 37,399.41",
+    "Saldo Akhir / Current Balance : 162,612.41",
+  ].join("\n");
+  const carry = 16_561_241;
+  const result = parseStatementPage(page, "2024-03", carry);
+  assert.equal(result?.rows[0]?.direction, "expense");
+  assert.equal(result?.balance, 16_261_241);
+  assert.equal(parseStatementPage(page.replace("Current Balance : 162,612.41", "Current Balance : 162,611.41"), "2024-03", carry), null);
+});
+
+test("Superbank Celengan funding stays in transfer review on both sides", () => {
+  const main = "Saldo awal 500.000,00\n31 Dec Pengisian Celengan 10.000,00 490.000,00";
+  const pocket = "Saldo awal 0,00\n31 Dec Pengisian Celengan 10.000,00 10.000,00";
+  const outgoing = parseStatementPage(main, "2024-12")?.rows[0];
+  const incoming = parseStatementPage(pocket, "2024-12")?.rows[0];
+  assert.ok(outgoing && incoming);
+  assert.deepEqual([outgoing.direction, incoming.direction], ["expense", "income"]);
+  for (const row of [outgoing, incoming]) {
+    assert.equal(row.activity, "transfer");
+    assert.equal(suggestImportDecision(row, "2024-12"), "later");
+  }
+});
+
+test("Permata uses the printed statement year and refuses dates outside its period", () => {
+  // January 2026 public statement excerpt with descriptions and identifiers removed.
+  const page = `PermataBank
+Periode Laporan 01 JANUARI 2026 - 31 JANUARI 2026
+Mata Uang IDR
+SALDO AWAL 101.486,00
+01/01 01/01 Mutasi 103,00 101.589,00
+01/01 01/01 PB Dari Ke 250.000,00 351.589,00
+01/01 01/01 Biaya adm 7.500,00 344.089,00
+02/01 02/01 Mutasi 170.070,00 514.159,00`;
+  assert.deepEqual(parseStatementPage(page, "2026-12")?.rows.map(row => row.date), [
+    "2026-01-01", "2026-01-01", "2026-01-01", "2026-01-02",
+  ]);
+  assert.equal(parseStatementPage(page.replace("31 JANUARI", "01 JANUARI"), "2026-12"), null);
+  const foreignCurrency = page.replace("Mata Uang IDR", "Mata Uang USD");
+  assert.equal(statementCurrency(foreignCurrency), "USD");
+  assert.equal(parseStatementPage(foreignCurrency, "2026-12"), null);
+});
+
+test("Danamon's savings summary proves continuation pages against both movement totals", () => {
+  // First two transactions from the June 2025 public preview, with a subtotal of those rows.
+  const first = `Cabang Danamon
+Indonesian Rupiah (IDR)
+Tabungan/Savings 440.783,29 -210.000,00 525.000,00 755.783,29
+Rincian
+02 Jun 2025 BERS TRF -210.000,00 230.783,29`;
+  const second = "03 Jun 2025 BIFAST 525.000,00 755.783,29";
+  const result = parseDanamonSavingsStatement([first, second], "2026-12");
+  assert.equal(detectBank(first), "danamon");
+  assert.deepEqual(result?.map(page => page.rows.map(row => [row.date, row.amount, row.direction])), [
+    [["2025-06-02", 210_000, "expense"]], [["2025-06-03", 525_000, "income"]],
+  ]);
+  assert.equal(parseDanamonSavingsStatement([first], "2026-12"), null);
+  assert.equal(parseDanamonSavingsStatement([first, second.replace("755.783,29", "755.783,30")], "2026-12"), null);
+});
+
+test("Maybank savings proves its March 2021 rows and separately counted administration fee", () => {
+  const page = `MATA UANG : IDR
+TANGGAL REKENING : 31/03/2021
+RINGKASAN REKENING MAYBANK TABUNGAN IB
+SALDO AWAL : 0,00 SALDO RATA RATA : 6.774,90
+TOTAL/JUMLAH TRANS. KREDIT : 2 / 10.001,00
+TOTAL/JUMLAH TRANS. DEBIT : 0 / 0,00
+BIAYA ADMINISTRASI : 10.000,00
+SALDO AKHIR : 1,00
+TRANSAKSI REKENING MAYBANK TABUNGAN IB
+TGL. KODE KETERANGAN DEBIT KREDIT SALDO
+10/03 1270 REWARD AKTVS REWARD PENGAKTIFAN REKENING 1,00 1,00
+10/03 1062 PB ATM/IVR 10.000,00 10.001,00
+31/03 GT01 BIAYA ADM. 10.000,00 1,00`;
+  assert.deepEqual(parseStatementPage(page, "2026-03")?.rows.map(({ date, amount, direction }) => [date, amount, direction]), [
+    ["2021-03-10", 1, "income"], ["2021-03-10", 10_000, "income"], ["2021-03-31", 10_000, "expense"],
+  ]);
+  assert.equal(parseStatementPage(page.replace("KREDIT : 2", "KREDIT : 1"), "2021-03"), null);
+  const ringgit = page.replace("MATA UANG : IDR", "MATA UANG : RM");
+  assert.equal(statementCurrency(ringgit), "MYR");
+  assert.equal(parseStatementPage(ringgit, "2021-03"), null);
+  assert.equal(detectBank("MAYBANK TABUNGAN U/U IB.\nRINGKASAN REKENING GIRO"), "maybank");
+});
+
+test("Jenius keeps the savings account and validates its signed movements and each printed balance", () => {
+  // January 2026 public statement excerpt with account identifiers removed.
+  const page = `E-STATEMENT Januari 2026
+e-Card Nomor Kartu Transaksi Masuk: 0
+Aktif Sejak 06 November 2023 Transaksi Keluar: 0
+SALDO SEBELUMNYA 0
+SALDO AKHIR 0
+Cash Cow Transaksi Masuk: +21
+Aktif Sejak 26 Oktober 2025 Transaksi Keluar: -4
+SALDO SEBELUMNYA 4.031
+24 Jan 2026 05 Bunga +21 4.052
+24 Jan 2026 13 Pajak -4 4.048
+SALDO AKHIR 4.048
+PT Bank SMBC Indonesia Tbk`;
+  const result = parseStatementPage(page, "2026-01");
+  assert.equal(result?.balance, 404800);
+  assert.deepEqual(result?.rows.map(({ date, amount, activity, statementAccount }) => [date, amount, activity, statementAccount]), [
+    ["2026-01-24", 21, "interest", "Cash Cow"],
+    ["2026-01-24", 4, "fee", "Cash Cow"],
+  ]);
+  assert.equal(parseStatementPage(page.replace("4.052", "4.053"), "2026-01"), null);
+  assert.equal(parseStatementPage(page.replace("Keluar: -4", "Keluar: -5"), "2026-01"), null);
+});
+
+test("Superbank Celengan closure proves the batch final balance and both printed totals", () => {
+  const page = [
+    "PT Super Bank Indonesia",
+    "Tanggal Deskripsi Uang Keluar Uang Masuk Saldo",
+    ...Array.from({ length: 8 }, (_, index) =>
+      `${index + 2} Nov Pengisian Celengan +Rp50.000,00 Rp${(index + 2) * 50}.000,00`),
+    "10 Nov Bunga Didapat +Rp643,84 Rp0,00",
+    "10 Nov Pajak atas Bunga -Rp41,10 Rp0,00",
+    "10 Nov Penarikan ke Tabungan Utama -Rp450.602,74 Rp0,00",
+    "-Rp450.643,84 +Rp400.643,84 Rp0,00",
+  ].join("\n");
+  const result = parseStatementPage(page, "2025-11");
+  assert.equal(result?.rows.length, 11);
+  assert.equal(result?.balance, 0);
+  assert.ok(result.rows.every((row) => row.statementAccount === "Celengan"));
+  assert.deepEqual(result.rows.slice(-3).map((row) => [row.exactAmount, row.activity]), [
+    [643.84, "interest"], [41.10, "fee"], [450_602.74, "transfer"],
+  ]);
+  assert.equal(parseStatementPage(page.replace("450.643,84", "450.644,84"), "2025-11"), null);
+  assert.equal(parseStatementPage(page.replace("Penarikan ke Tabungan Utama", "Transfer"), "2025-11"), null);
+});
+
 test("one wrong digit anywhere sends the whole page to AI", () => {
   assert.equal(parseStatementPage(bcaPage.replace("45,500.00", "54,500.00"), "2026-10"), null);
   assert.equal(parseStatementPage(bcaPage.replace("01/10 SALDO AWAL 2,000,000.00\n", ""), "2026-10"), null, "no opening balance: nothing to prove against");
@@ -199,9 +414,9 @@ test("pages continue the proof from the balance the previous page ended on", () 
   assert.equal(parseStatementPage("15/12 SALDO AWAL 100.000,00\n31/12 TRANSFER 50.000,00 DB 50.000,00", "2027-01")?.rows[0].date, "2026-12-31", "December rows in a January check");
 });
 
-test("synthetic statements for all six banks: detected, and proven locally wherever a running balance is printed", async () => {
+test("synthetic statements for every bank: detected, and proven locally wherever a running balance is printed", async () => {
   const { readFileSync } = await import("node:fs");
-  for (const bank of ["bca", "jago", "seabank", "blu", "gopay", "dana"]) {
+  for (const bank of ["bca", "jago", "seabank", "blu", "gopay", "dana", "mandiri", "bni", "bsi", "cimb", "permata", "ocbc", "maybank", "danamon", "btn", "superbank", "linkaja"]) {
     const fixture = JSON.parse(readFileSync(`scripts/fixtures/statements/${bank}.json`, "utf8"));
     assert.equal(detectBank(fixture.text), fixture.bank, `${bank}: detected`);
     const parsed = parseStatementPage(fixture.text, fixture.month);
@@ -210,6 +425,28 @@ test("synthetic statements for all six banks: detected, and proven locally where
     assert.deepEqual(parsed.rows.map((item) => [item.date, item.amount, item.direction]), fixture.rows, `${bank}: rows`);
     assert.equal(balanceMismatch(parsed.rows, statementTotals(fixture.text)), false, `${bank}: balance adds up`);
   }
+});
+
+test("text layer: a diagonal watermark is dropped, and one row stays one line across the old 4-pt grid", () => {
+  const piece = (str: string, x: number, y: number, rotated = false) => ({ str, width: str.length * 4, transform: rotated ? [7, 7, -7, 7, x, y] : [10, 0, 0, 10, x, y] });
+  // 98.1 and 97.9 used to round into different 4-pt buckets and split the row.
+  assert.deepEqual(pageLines([piece("SALDO", 300, 98.1), piece("02/10 TRANSFER", 10, 97.9), piece("50,000.00", 200, 98.1), piece("BRI", 150, 98, true), piece("BUDI", 10, 86)]),
+    ["02/10 TRANSFER 50,000.00 SALDO", "BUDI"]);
+});
+
+test("text layer: row numbers, ISO dates, trailing-minus debits and loan statements", () => {
+  assert.equal(leadingDate("1 01 Okt 2026 Transfer -250.000,00 4.750.000,00", "2026-10")?.date, "2026-10-01", "a row number is not the day");
+  assert.equal(leadingDate("12 2026-10-03 09:12:44 FT1 Transfer", "2026-10")?.date, "2026-10-03");
+  assert.equal(leadingDate("2026-10-03 Transfer", "2026-10")?.evidence, "2026-10-03");
+  assert.equal(leadingDate("24 OCT Bunga 1,234.56", "2026-10")?.date, "2026-10-24", "a day before a month name stays the day");
+  assert.equal(leadingDate("02/10 TRSF E-BANKING DB", "2026-10")?.date, "2026-10-02");
+  assert.equal(leadingDate("03/10 2061 TRANSFER KE ARIF", "2026-10")?.date, "2026-10-03", "a transaction code after the date is not its year");
+  assert.equal(leadingDate("1 05/10 TRANSFER", "2026-10")?.date, "2026-10-05");
+  assert.equal(leadingDate("15 10 TRANSFER", "2026-10")?.date, "2026-10-15", "day and month with only a space stay a date");
+  assert.deepEqual(moneyToken("303,201.91-"), { sen: 30_320_191, sign: -1 });
+  const legacy = "PT Bank Syariah Indonesia Tbk\nSaldo Awal 2,000,000.00\n02/10/2026 02/10/2026 REF1 TRANSFER KE TOKO MAJU D 303,201.91- 1,696,798.09\nSaldo Akhir 1,696,798.09";
+  assert.deepEqual(parseStatementPage(legacy, "2026-10")?.rows.map((row) => [row.amount, row.direction]), [[303_202, "expense"]]);
+  assert.equal(detectBank("PT Bank Tabungan Negara (Persero) Tbk\nSALINAN REKENING KORAN KPR\nSisa Kredit 250,000,000.00"), "", "a mortgage is debt, not cash");
 });
 
 test("equal amounts with no sign of a transfer are asked about, never paired", () => {

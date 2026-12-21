@@ -20,7 +20,9 @@ export function checkinAdjustment(data: Data, checkin: BalanceCheckin): Transact
 export function mergeCheckins(current: readonly BalanceCheckin[], added: readonly BalanceCheckin[]) {
   // Only the newest balance per account matters; an older one would just be corrected again.
   const latest = new Map<string, BalanceCheckin>();
-  for (const checkin of [...current, ...added]) if ((latest.get(checkin.account)?.occurredAt ?? -1) < checkin.occurredAt) latest.set(checkin.account, checkin);
+  for (const checkin of [...current, ...added]) {
+    if (Number.isFinite(checkin.reported) && (latest.get(checkin.account)?.occurredAt ?? -1) < checkin.occurredAt) latest.set(checkin.account, checkin);
+  }
   return [...latest.values()].sort((a, b) => b.occurredAt - a.occurredAt).slice(0, 20);
 }
 export async function loadCheckins(): Promise<BalanceCheckin[]> {

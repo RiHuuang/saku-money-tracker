@@ -1,3 +1,15 @@
+pluginManagement {
+    buildscript {
+        repositories {
+            google()
+        }
+        dependencies {
+            // AGP 8.13 bundles R8 8.13.6. Kotlin 2.4 metadata needs R8 9.1.29 or newer.
+            classpath 'com.android.tools:r8:9.1.57'
+        }
+    }
+}
+
 include ':app'
 include ':capacitor-cordova-android-plugins'
 project(':capacitor-cordova-android-plugins').projectDir = new File('./capacitor-cordova-android-plugins/')

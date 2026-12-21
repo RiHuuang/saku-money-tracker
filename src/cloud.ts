@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin } from "@capacitor/core";
+import { App as NativeApp } from "@capacitor/app";
 import { Preferences } from "@capacitor/preferences";
 import { validateData, type Data } from "./domain";
 import { refreshHomeWidgets } from "./homeWidget";
@@ -46,11 +47,12 @@ type AuthResponse = {
 
 const plugin = registerPlugin<GoogleAuthPlugin>("GoogleAuth");
 const stateKey = "saku-cloud-state-v1";
-export const SAKU_ANDROID_BUILD = 17;
 export const AGREEMENT_VERSION = "2026-10-26";
 const apiUrl = Capacitor.isNativePlatform() ? (import.meta.env.VITE_SAKU_API_URL || "").replace(/\/$/, "") : "";
 export const legalUrl = (page: "privacy" | "terms" | "account-deletion") => `${apiUrl}/${page}`;
 const native = () => Capacitor.isNativePlatform();
+let buildNumber: string | undefined;
+const androidBuild = async () => buildNumber ??= (await NativeApp.getInfo()).build;
 const csrf = () => document.cookie.split("; ").find((part) => part.startsWith("saku_csrf="))?.slice("saku_csrf=".length) || "";
 const identified = (user: CloudState["user"] | ({ id?: string; name: string; email: string; hasAvatar: boolean })) => user ? { ...user, id: user.id || user.email.toLowerCase() } : undefined;
 
@@ -138,7 +140,7 @@ async function refreshSession(session: NativeSession): Promise<boolean> {
   if (refreshing?.key === key) return refreshing.task;
   const task = (async () => {
     const headers = new Headers({ "content-type": "application/json" });
-    if (native()) headers.set("x-saku-app-build", String(SAKU_ANDROID_BUILD));
+    if (native()) headers.set("x-saku-app-build", await androidBuild());
     if (!native()) headers.set("x-saku-csrf", csrf());
     const response = await fetch(`${apiUrl}/v1/auth/refresh`, { method: "POST", headers, credentials: native() ? "omit" : "same-origin", body: native() ? JSON.stringify({ refreshToken: session.refreshToken }) : "{}" });
     if (!response.ok) return false;
@@ -158,7 +160,7 @@ async function requestRaw(path: string, options: RequestInit = {}, retry = true)
   const session = native() ? await plugin.getSession() : { signedIn: false } as NativeSession;
   const headers = new Headers(options.headers);
   if (!headers.has("content-type")) headers.set("content-type", "application/json");
-  if (native()) headers.set("x-saku-app-build", String(SAKU_ANDROID_BUILD));
+  if (native()) headers.set("x-saku-app-build", await androidBuild());
   if (session.accessToken) headers.set("authorization", `Bearer ${session.accessToken}`);
   if (!native() && options.method && options.method !== "GET") headers.set("x-saku-csrf", csrf());
   let response = await fetch(`${apiUrl}${path}`, { ...options, headers, credentials: native() ? "omit" : "same-origin" });
@@ -188,14 +190,23 @@ function requestsFor(userId: string | undefined): SnapshotRequest {
     return response;
   };
 }
-export async function extractImportPage(userId: string, page: { month: string; source?: string; readingMode?: "transactions" | "summary" } & ({ kind: "text"; text: string } | { kind: "image"; image: string })): Promise<{ rows: { date: string; dateEvidence: string; name: string; cleanName?: string; paymentMethod: string; amount: number; note?: string; check?: string; direction: "expense" | "income" | "unknown"; activity: "purchase" | "transfer" | "topup" | "card_payment" | "refund" | "income" | "fee" | "interest" | "pay_later" | "reward" | "pending" | "failed" | "unknown" }[]; bank?: string; summary?: { from: string; to: string; incoming: number; outgoing: number; categories?: { topup?: number; sendMoney?: number; merchant?: number } } }> {
+export async function extractImportPage(userId: string, page: { month: string; source?: string; readingMode?: "transactions" | "summary" } & ({ kind: "text"; text: string } | { kind: "image"; image: string; pdfPage?: true; ocrText?: string })): Promise<{ rows: { date: string; dateEvidence: string; name: string; cleanName?: string; paymentMethod: string; amount: number; note?: string; check?: string; direction: "expense" | "income" | "unknown"; activity: "purchase" | "transfer" | "topup" | "card_payment" | "refund" | "income" | "fee" | "interest" | "pay_later" | "reward" | "pending" | "failed" | "unknown" }[]; bank?: string; summary?: { from: string; to: string; incoming: number; outgoing: number; categories?: { topup?: number; sendMoney?: number; merchant?: number } } }> {
   const send = requestsFor(userId);
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout>;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { controller.abort(); reject(new Error("import_timeout")); }, 300_000);
+  });
   try {
-    return (await send("/v1/import/extract", { method: "POST", body: JSON.stringify(page) })).json();
+    return await Promise.race([
+      send("/v1/import/extract", { method: "POST", body: JSON.stringify(page), signal: controller.signal }).then((response) => response.json()),
+      deadline,
+    ]);
   } catch (error) {
+    if (controller.signal.aborted) throw new Error("import_timeout");
     if (error instanceof TypeError) throw new Error("Could not reach Saku Cloud. Check this device's connection and retry.");
     throw error;
-  }
+  } finally { clearTimeout(timer!); }
 }
 export async function signInGoogle(agreementVersion = AGREEMENT_VERSION): Promise<CloudState> {
   if (!native()) {
@@ -206,11 +217,12 @@ export async function signInGoogle(agreementVersion = AGREEMENT_VERSION): Promis
   if (!config.deviceSecure) throw new Error("Set a screen lock before signing in so Saku can protect your session");
   if (!config.configured || !apiUrl) throw new Error("Google sign-in is not configured in this build");
   const auth = await plugin.authorize();
-  let response = await fetch(`${apiUrl}/v1/auth/google`, { method: "POST", headers: { "content-type": "application/json", "x-saku-app-build": String(SAKU_ANDROID_BUILD) }, body: JSON.stringify({ ...auth, agreementVersion, bounded: true }) });
+  const headers = { "content-type": "application/json", "x-saku-app-build": await androidBuild() };
+  let response = await fetch(`${apiUrl}/v1/auth/google`, { method: "POST", headers, body: JSON.stringify({ ...auth, agreementVersion, bounded: true }) });
   let result: AuthResponse & { error?: string; pendingToken?: string } = await response.json().catch(() => ({ error: "Cloud sign-in failed" }) as any);
   if (response.status === 202) {
     if (typeof result.pendingToken !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(result.pendingToken)) throw new Error("Invalid Google sign-in response");
-    response = await fetch(`${apiUrl}/v1/auth/google/finish`, { method: "POST", headers: { "content-type": "application/json", "x-saku-app-build": String(SAKU_ANDROID_BUILD) }, body: JSON.stringify({ pendingToken: result.pendingToken }) });
+    response = await fetch(`${apiUrl}/v1/auth/google/finish`, { method: "POST", headers, body: JSON.stringify({ pendingToken: result.pendingToken }) });
     result = await response.json().catch(() => ({ error: "Cloud sign-in failed" }) as any);
   }
   if (!response.ok) throw new Error(result.error || "Cloud sign-in failed");
@@ -395,6 +407,9 @@ export async function acceptAgreement() {
   const user = identified(result.user);
   await savePublic({ ...current, user });
   return { ...current, signedIn: true, configured: true, user } as CloudState;
+}
+export async function recordConsentReceipt(userId: string, purpose: string, version: number, granted: boolean, ifMissing: boolean) {
+  await requestsFor(userId)("/v1/me/consent", { method: "POST", body: JSON.stringify({ purpose, version, granted, ifMissing }) });
 }
 export async function cleanMerchantNames(userId: string, names: string[]): Promise<{ name: string; cleanName: string }[]> {
   return (await (await requestsFor(userId)("/v1/merchants/clean", { method: "POST", body: JSON.stringify({ names }) })).json()).results;

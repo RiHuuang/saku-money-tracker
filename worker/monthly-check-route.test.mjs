@@ -50,16 +50,16 @@ try {
   assert.match(calls[0].messages[0].content, /Bank Jago account history/, "the bank's own conventions reach the prompt");
   assert.match(calls[1].messages[0].content, /Bank Jago account history/);
   const bcaInput = { kind: "text", source: "auto", bank: "bca", month: "2026-10", text: "PT BANK CENTRAL ASIA Tbk" };
-  assert.match(importMessages(bcaInput)[0].content, /Attach that continuation/);
-  assert.doesNotMatch(importMessages({ ...bcaInput, source: "bca" })[0].content, /Attach that continuation/, "older BCA clients retain their prompt");
+  assert.match(importMessages(bcaInput)[0].content, /use it for cleanName on the same row/);
+  assert.doesNotMatch(importMessages({ ...bcaInput, source: "bca" })[0].content, /use it for cleanName on the same row/, "older BCA clients retain their prompt");
   calls = [];
-  response = await post("/v1/import/extract", { kind: "text", month: "2026-10", source: "auto", text: "Bank Mandiri\n10/10/2026 Synthetic cafe 28.000" });
+  response = await post("/v1/import/extract", { kind: "text", month: "2026-10", source: "auto", text: "PT Bank Neo Commerce Tbk\n10/10/2026 Synthetic cafe 28.000" });
   assert.equal(response.status, 422);
   assert.equal((await response.json()).error, "unsupported_bank");
   assert.equal(calls.length, 0, "an unsupported statement costs nothing");
   response = await post("/v1/import/extract", { kind: "text", month: "2026-10", source: "bca", text: "PT Bank Jago Tbk\n10/10/2026 Synthetic cafe 28.000" });
   assert.equal((await response.json()).error, "not_bca", "2.4.0 clients keep the BCA-only answer");
-  assert.equal((await post("/v1/import/extract", { kind: "text", month: "2026-10", source: "mandiri", text: "x".repeat(100) })).status, 400);
+  assert.equal((await post("/v1/import/extract", { kind: "text", month: "2026-10", source: "allo", text: "x".repeat(100) })).status, 400);
   // Only the first page prints a header: a later page keeps the bank the app already settled on.
   calls = [];
   response = await post("/v1/import/extract", { kind: "text", month: "2026-10", source: "gopay", text: "10/10/2026 Synthetic cafe 28.000" });
@@ -88,6 +88,23 @@ try {
   assert.equal(bcaBody.bank, "bca");
   assert.equal(bcaBody.rows[0].amount, 45500);
   assert.equal(calls.length, 3);
+
+  for (const source of ["auto", "bca"]) {
+    calls = [];
+    answer = () => ({ bank: "bca", statementMonth: "FEBRUARI 2024", rows: [
+      { name: "SALDO AWAL", dateEvidence: "01/02", amount: 100000 },
+      { name: "BI-FAST DB", dateEvidence: "02/02", amount: 45500, direction: "expense" },
+    ] });
+    response = await post("/v1/import/extract", { kind: "image", month: "2026-02", source, pdfPage: true, image: "data:image/jpeg;base64,AA==" });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.bank, "bca");
+    assert.deepEqual(result.rows.map(({ date, amount, direction }) => ({ date, amount, direction })), [
+      { date: "2024-02-02", amount: 45500, direction: "expense" },
+    ]);
+    assert.equal(calls.length, 2);
+    assert.ok(calls.every(call => call.messages[0].content.includes("Take the amount from MUTASI")));
+  }
 
   // Name tiebreak: bounded input, small reservation, picks only from the offered candidates.
   assert.throws(() => validateMatchInput({ items: [{ id: "r1", name: "x", date: "2026-10-10", candidates: [{ id: "a", date: "2026-10-10" }] }] }), /2 to 5/);

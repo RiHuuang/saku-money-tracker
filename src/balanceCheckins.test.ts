@@ -36,4 +36,6 @@ test("accepting creates one balance adjustment for the difference, dated at the 
 test("only the newest check-in per account is kept", () => {
   const merged = mergeCheckins([checkin], [{ ...checkin, id: "c2", reported: 3_000_000, occurredAt: at + 1000 }, { ...checkin, id: "old", occurredAt: at - 1000 }]);
   assert.deepEqual(merged.map((item) => item.id), ["c2"]);
+  const invalid = JSON.parse(JSON.stringify({ ...checkin, reported: undefined, occurredAt: at + 1000 }));
+  assert.deepEqual(mergeCheckins([invalid], [checkin]), [checkin]);
 });

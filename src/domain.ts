@@ -1,5 +1,5 @@
-import Papa from "papaparse";
 import { localeTag } from "./i18n";
+import { bankById } from "../worker/banks.js";
 
 export type Pocket = {
   id: string;
@@ -16,6 +16,8 @@ export type Transaction = {
   amount: number;
   type: "income" | "expense";
   date: string;
+  // Local time of day, "HH:MM". Captured rows keep the notification's first post time; widget entries stamp now.
+  time?: string;
   pocketId: string;
   account: string;
   note: string;
@@ -110,7 +112,14 @@ export const ICONS = [
   "coffee",
   "gift",
 ];
-export const uid = () => crypto.randomUUID();
+export function uid(): string {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 export const daysAgo = (days: number) => {
   const d = new Date();
   d.setDate(d.getDate() - days);
@@ -180,7 +189,7 @@ export function shiftDate(date: string, delta: number) {
 const realEntry = (t: Transaction) => t.kind !== "opening_balance" && !t.recurringRuleId;
 export function catchUpGap(data: Data, todayISO: string, checkedDays = data.checkedDays) {
   const known = data.transactions.filter((t) => t.date <= todayISO);
-  const last = [...known.filter(realEntry).map((t) => t.date), ...checkedDays.filter((d) => d <= todayISO)].sort().at(-1) || known.map((t) => t.date).sort().at(-1);
+  const last = [...known.filter(realEntry).map((t) => t.date), ...checkedDays.filter((d) => d <= todayISO)].sort().slice(-1)[0] || known.map((t) => t.date).sort().slice(-1)[0];
   if (!last) return [];
   const days: string[] = [];
   for (let day = todayISO; day > last && days.length < 14; day = shiftDate(day, -1)) days.unshift(day);
@@ -190,6 +199,15 @@ export function shiftMonth(month: string, delta: number) {
   const d = new Date(`${month}-01T12:00:00`);
   d.setMonth(d.getMonth() + delta);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+export const validTime = (value: string) => /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+export const timeOfDay = (at: Date | number) => { const date = new Date(at); return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`; };
+// Newest first: by date, then time of day, then the order rows were added (later is newer). Rows without a time
+// sit below timed rows of the same day.
+export function newestFirst<T extends Pick<Transaction, "date" | "time">>(list: readonly T[]): T[] {
+  return list.map((item, index) => ({ item, index }))
+    .sort((a, b) => b.item.date.localeCompare(a.item.date) || (b.item.time || "").localeCompare(a.item.time || "") || b.index - a.index)
+    .map(({ item }) => item);
 }
 export const validDate = (s: string) =>
   /^\d{4}-\d{2}-\d{2}$/.test(s) &&
@@ -506,7 +524,7 @@ export function validateData(input: unknown): Data {
   }
   if (d.statementAccountMappings !== undefined) {
     const mappings = d.statementAccountMappings;
-    if (!Array.isArray(mappings) || mappings.length > 500 || new Set(mappings.map(item => item?.id)).size !== mappings.length || mappings.some(item => !item || typeof item.id !== "string" || !item.id || item.id.length > 150 || !["bca", "jago", "gopay", "dana", "blu", "seabank", "bri"].includes(item.bank) || typeof item.statementAccount !== "string" || !item.statementAccount.trim() || item.statementAccount.length > 150 || typeof item.account !== "string" || !d.accounts.concat(d.creditCards.map(card => card.name)).includes(item.account))) throw new Error("The backup contains invalid statement account mappings.");
+    if (!Array.isArray(mappings) || mappings.length > 500 || new Set(mappings.map(item => item?.id)).size !== mappings.length || mappings.some(item => !item || typeof item.id !== "string" || !item.id || item.id.length > 150 || !bankById(item.bank) || typeof item.statementAccount !== "string" || !item.statementAccount.trim() || item.statementAccount.length > 150 || typeof item.account !== "string" || !d.accounts.concat(d.creditCards.map(card => card.name)).includes(item.account))) throw new Error("The backup contains invalid statement account mappings.");
   }
   if (d.reconciliationBatches !== undefined) {
     const batches = d.reconciliationBatches;
@@ -596,7 +614,8 @@ export function validateData(input: unknown): Data {
       (t.occurrenceMonth !== undefined && (!t.recurringRuleId || !validDate(`${t.occurrenceMonth}-01`))) ||
       typeof t.note !== "string" ||
       t.note.length > 500 ||
-      (t.verified !== undefined && typeof t.verified !== "boolean")
+      (t.verified !== undefined && typeof t.verified !== "boolean") ||
+      (t.time !== undefined && (typeof t.time !== "string" || !validTime(t.time)))
     )
       throw new Error("The backup contains an invalid transaction.");
     txIds.add(t.id);
@@ -698,34 +717,6 @@ export type BankRow = {
   account: string;
   error?: string;
 };
-export function readCSV(text: string) {
-  const result = Papa.parse<Record<string, string>>(text, {
-    header: true,
-    skipEmptyLines: "greedy",
-    transformHeader: (h) => h.trim().replace(/^\uFEFF/, ""),
-  });
-  if (result.errors.length)
-    throw new Error(`CSV could not be read: ${result.errors[0].message}`);
-  const headers = result.meta.fields || [];
-  if (!headers.length || !result.data.length)
-    throw new Error("This file has no transaction rows.");
-  if (result.data.length > 10000)
-    throw new Error("Use statements with fewer than 10,000 rows.");
-  const find = (names: string[]) =>
-    headers.find((h) => names.includes(h.toLowerCase())) || "";
-  return {
-    headers,
-    raw: result.data,
-    mapping: {
-      date: find(["date", "tanggal", "transaction date"]),
-      name: find(["description", "keterangan", "name", "uraian", "merchant"]),
-      amount: find(["amount", "jumlah", "nominal"]),
-      type: find(["type", "tipe", "jenis", "debit/credit", "db/cr"]),
-      debit: find(["debit", "debet", "withdrawal"]),
-      credit: find(["credit", "kredit", "deposit"]),
-    },
-  };
-}
 export function parseMoney(raw: string, format: "id" | "en"): number {
   let s = raw
     .trim()
@@ -748,9 +739,9 @@ export function parseMoney(raw: string, format: "id" | "en"): number {
 }
 export function receiptSuggestion(text: string) {
   const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  const totalLines = lines.filter((line) => /^(?:grand\s+total|total(?:\s+bayar)?|jumlah(?:\s+bayar)?|tagihan|amount\s+due)\b/i.test(line));
-  const values = totalLines.flatMap((line) => {
-    const match = line.match(/(?:Rp\.?\s*)?\d[\d.,]*/g)?.at(-1);
+  const values = lines.flatMap((line, index) => {
+    if (!/^(?:grand\s+total|total(?:\s+bayar)?|jumlah(?:\s+bayar)?|tagihan|amount\s+due)\b/i.test(line)) return [];
+    const match = line.match(/(?:Rp\.?\s*)?\d[\d.,]*/g)?.slice(-1)[0] ?? lines[index + 1]?.match(/^(?:Rp\.?\s*)?\d[\d.,]*$/i)?.[0];
     if (!match) return [];
     const formats = /^\d{1,3}(?:,\d{3})+$/.test(match) ? ["en", "id"] as const : ["id", "en"] as const;
     for (const format of formats) {
@@ -758,7 +749,7 @@ export function receiptSuggestion(text: string) {
     }
     return [];
   });
-  return { amount: values.at(-1) || null, merchant: lines.find((line) => /[A-Za-z]/.test(line) && !/^(?:total|jumlah|tanggal|date|receipt|struk)/i.test(line))?.slice(0, 100) || "" };
+  return { amount: values.slice(-1)[0] || null, merchant: lines.find((line) => /[A-Za-z]/.test(line) && !/^(?:total|jumlah|tanggal|date|receipt|struk)/i.test(line))?.slice(0, 100) || "" };
 }
 export function bankRows(s: Statement): BankRow[] {
   return s.raw.map((r, i) => {
@@ -879,33 +870,6 @@ export function reconcile(
       ? { ...r, status: "different" as const, matchId: candidates[0].id }
       : { ...r, status: "missing" as const, matchId: "" };
   });
-}
-export function exportCSV(transactions: Transaction[], pockets: Pocket[]) {
-  return Papa.unparse(
-    transactions.map((t) => ({
-      date: t.date,
-      description: t.name,
-      amount: t.amount,
-      type: t.type,
-      account: t.account,
-      pocket: pockets.find((p) => p.id === t.pocketId)?.name || "",
-      note: t.note,
-      id: t.id,
-      kind: t.kind || (t.type === "income" ? "income" : "expense"),
-      personalAmount: isSpending(t) ? personalAmount(t) : "",
-      cardId: t.cardId || "",
-      installments: t.installments || "",
-      firstDueMonth: t.firstDueMonth || "",
-      recurringRuleId: t.recurringRuleId || "",
-      occurrenceMonth: t.occurrenceMonth || "",
-      splitPeople: t.split?.people || "",
-      splitOwnAmount: t.split?.ownAmount || "",
-      forTransactionId: t.forTransactionId || "",
-      transferId: t.transferId || "",
-      statementChecked: !!t.verified,
-    })),
-    { escapeFormulae: true },
-  );
 }
 
 export const pocketHasReferences = (data: Pick<Data, "transactions" | "recurring" | "favorites" | "pocketTransfers">, pocketId: string) =>

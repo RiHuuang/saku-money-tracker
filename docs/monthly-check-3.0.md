@@ -74,7 +74,7 @@ The gate is the same bar as `docs/catchup-bca-2.4.0.md`:
 - at least 95% of names;
 - no invented rows on the bank's synthetic fixtures.
 
-A bank stays `beta: true` in `worker/banks.js` until its fixtures pass on stage. Real statements are checked only on the owner's phone and are never committed.
+A bank stays `beta: true` in `worker/banks.js` until its fixtures pass on stage. Private originals remain local and uncommitted. Authorized Stage checks use redacted real pages and block ledger writes. Current verification uses real statement data; older synthetic results below are historical evidence.
 
 | Bank | Fixture | Local proof (no AI) | AI benchmark on stage | Status |
 | --- | --- | --- | --- | --- |
@@ -84,6 +84,12 @@ A bank stays `beta: true` in `worker/banks.js` until its fixtures pass on stage.
 | blu by BCA | `blu.json` | ✓ | 2/2 synthetic text rows on stage, 2026-11-06 | beta |
 | GoPay | `gopay.json` | no balance column, so AI | 3/3 synthetic text rows on stage, 2026-11-06 (including "Isi saldo"); phone 2026-11-05: 2/3 names before the hint change | beta |
 | DANA | `dana.json` | no balance column, so AI | 2/2 synthetic text rows on stage, 2026-11-06; phone 2026-11-05: 2/2 rows read but names and amounts not inspected | beta |
+| BNI | Real redacted Batam annual statement, 2024 | Native bank/header OCR | Latest bounded-reader emulator: 36/36 dates, amounts and directions; 35/36 descriptions (97.2%), zero extra rows. 189 neurons, zero saves. Earlier physical-device run: 36/36 descriptions | beta; one annual format verified |
+| BSI | Redacted original public government statement, June 2025 | Actual Android13 emulator file input, native bank OCR and unchanged source image | Latest Stage: 15/15 dates, amounts, directions and separate raw/displayed labels; zero extras; 126 neurons; zero saves. Independent visual descriptions retain untrusted financial candidates; full timestamp punctuation is normalized only for one-to-one matching. Earlier failed attempts remain in the acceptance evidence | beta; one government page accepted; generic KE labels do not establish broad merchant-name quality |
+| Mandiri | Redacted original government corporate statement, December 2025 | Original text PDF: 64/64 rows across three pages | Latest bounded-reader emulator: 16/16 all financial and raw/displayed description fields, zero extras, 168 neurons. Earlier physical-device pass: 16/16. No saves | beta; one corporate page verified, other formats remain open |
+| CIMB Niaga | Redacted original public PNJ audit statement, December 2021 | Actual Xiaomi native reader; bounded 2.8x renderer | Actual phone app: 6/6 dates, amounts, directions and raw/displayed labels; zero extras or saves. Ledger unchanged at328 rows/revision24. Latest emulator timeout/CSP checks passed; CIMB phone result retains its recorded earlier APK scope | beta; one historical sample accepted; current format unverified |
+| Permata, OCBC, Maybank, Danamon, BTN, Superbank, LinkAja | `<id>.json` (master plan Pass5B) | Local proofs recorded separately; real-source scope varies | Wider real per-bank Stage acceptance still open | beta |
+| Jenius, OVO, ShopeePay | none (screenshots only) | — | not run yet | beta |
 
 **Run the gate** with `scripts/fixtures/statements/bench.mjs`. It sends every bank's fixture page through stage `/v1/import/extract` with `source: "auto"`, as the app does for a page it can't prove locally, and exits non-zero on a miss:
 

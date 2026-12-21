@@ -7,11 +7,13 @@ const bundle = await build({
   entryPoints: ["src/cloud.ts"], bundle: true, platform: "node", format: "esm", write: false,
   define: { "import.meta.env.VITE_SAKU_API_URL": JSON.stringify("https://api.example.invalid") },
   plugins: [{ name: "sync-base-fixture", setup(builder) {
-    builder.onResolve({ filter: /^@capacitor\/(core|preferences)$|^\.\/(homeWidget|nativeLedger)$/ }, ({ path }) => ({ path, namespace: "fixture" }));
+    builder.onResolve({ filter: /^@capacitor\/(app|core|preferences)$|^\.\/(homeWidget|nativeLedger)$/ }, ({ path }) => ({ path, namespace: "fixture" }));
     builder.onLoad({ filter: /.*/, namespace: "fixture" }, ({ path }) => ({ contents: path === "@capacitor/core"
       ? "export const Capacitor={isNativePlatform:()=>true}; export const registerPlugin=()=>globalThis.sakuMergeFixture.plugin;"
       : path === "@capacitor/preferences"
         ? "export const Preferences=globalThis.sakuMergeFixture.preferences;"
+      : path === "@capacitor/app"
+        ? "export const App={getInfo:async()=>({build:'42'})};"
       : path === "./nativeLedger"
         ? "const f=()=>globalThis.sakuMergeFixture; export const acknowledgeNativeLedger=async()=>f().acknowledge; export const loadNativeSyncBase=async(id)=>f().bases.get(id)||null; export const saveNativeSyncBase=async(id,revision,data)=>{f().bases.set(id,{revision,data});};"
         : "export const refreshHomeWidgets=async()=>{};" }));

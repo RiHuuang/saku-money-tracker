@@ -11,6 +11,8 @@ import { BUDGET_RESERVATION, budgetMessages, parseBudgetAnswer, validateBudgetIn
 import { aiImportAvailable, answerBank, importMessages, importVerificationMessages, mergeImportPasses, MODEL, parseImportAnswer, parseImportSummary, reserveImport, settleImport, USER_BUDGET_TABLE, validateImportInput } from "./import-ai.js";
 import { bcaCheckMessages, bcaMessages, jakartaToday, looksLikeBcaStatement, mergeBcaReads, parseBcaAnswer } from "./import-bca.js";
 import { withSecurityHeaders } from "./security-headers.js";
+import { CSP_REPORT_TABLE, cspDirectives } from "./csp-report.js";
+import { CONSENT_TABLE, consentPurposeFor, consentStatus, recordConsent, validateConsentInput } from "./consent.js";
 export { UserLiveUpdates } from "./live.js";
 
 let jwks;
@@ -458,7 +460,9 @@ async function deleteAccount(env, uid, user, sessionId) {
       .bind(uid, sessionId).run();
     if (started.meta.changes) {
       await env.DB.prepare(USER_BUDGET_TABLE).run();
+      await env.DB.prepare(CONSENT_TABLE).run();
       await env.DB.batch([
+        env.DB.prepare("DELETE FROM consents WHERE uid=?").bind(uid),
         env.DB.prepare("DELETE FROM import_ai_user_budget WHERE uid=?").bind(uid),
         env.DB.prepare("DELETE FROM sessions WHERE uid=? AND id<>?").bind(uid, sessionId),
         env.DB.prepare("DELETE FROM snapshot_upload_parts WHERE id IN (SELECT id FROM snapshot_uploads WHERE uid=?)").bind(uid),
@@ -490,8 +494,7 @@ async function route(request, env) {
   if (["GET", "HEAD"].includes(request.method) && path === "/") return withSecurityHeaders(await env.ASSETS.fetch(request));
   const allowedOrigins = new Set((env.ALLOWED_ORIGINS || "https://localhost").split(",").map((item) => item.trim()));
   const cors = corsHeaders(origin, env);
-  const landingReleaseRequest = request.method === "GET" && path === "/v1/releases/android/latest" && origin === "https://sakumoney.my.id";
-  if (origin && origin !== url.origin && !allowedOrigins.has(origin) && !landingReleaseRequest) throw fault(403, "Origin is not allowed");
+  if (origin && origin !== url.origin && !allowedOrigins.has(origin)) throw fault(403, "Origin is not allowed");
   if (request.method === "GET" && path === "/v1/live") {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") throw fault(400, "WebSocket required");
     const room = url.searchParams.get("room"), ticket = url.searchParams.get("ticket");
@@ -501,7 +504,20 @@ async function route(request, env) {
   if (request.method === "OPTIONS" && /^\/v[12]\//.test(path)) return new Response(null, { status: 204, headers: { ...cors, "access-control-allow-headers": "authorization,content-type,x-saku-version,x-saku-user-id,x-saku-app-build", "access-control-allow-methods": "GET,POST,PUT,DELETE,OPTIONS" } });
   if (request.method === "GET" && ["/", "/privacy", "/terms", "/account-deletion"].includes(path) && path !== "/") return legalPage(path, env, legalLanguage(url));
   if (request.method === "GET" && path === "/health") return reply({ ok: true });
-  if (request.method === "GET" && path === "/v1/releases/android/latest") return reply(await androidReleaseManifest(env), 200, { ...cors, ...(landingReleaseRequest ? { "access-control-allow-origin": origin, vary: "Origin" } : {}), "cache-control": "public, max-age=300" });
+  // Counts CSP violations by day and directive only; no URLs, samples or identifiers are kept (master plan 1D).
+  if (request.method === "POST" && path === "/v1/csp-report") {
+    // Unauthenticated by nature (browsers send it), so it shares the per-IP limiter and needs a declared, small body.
+    const length = Number(request.headers.get("content-length") || 0);
+    const limited = env.AUTH_RATE_LIMITER && !(await env.AUTH_RATE_LIMITER.limit({ key: `csp:${request.headers.get("cf-connecting-ip") || "unknown"}` })).success;
+    const directives = limited || !length || length > 16_000 ? [] : cspDirectives(await request.text().catch(() => ""));
+    if (directives.length) {
+      await env.DB.prepare(CSP_REPORT_TABLE).run();
+      const day = new Date().toISOString().slice(0, 10);
+      await env.DB.batch(directives.map((directive) => env.DB.prepare("INSERT INTO csp_reports(day,directive,count) VALUES(?,?,1) ON CONFLICT(day,directive) DO UPDATE SET count=count+1").bind(day, directive)));
+    }
+    return new Response(null, { status: 204 });
+  }
+  if (request.method === "GET" && path === "/v1/releases/android/latest") return reply(await androidReleaseManifest(env), 200, { ...cors, "cache-control": "public, max-age=300" });
   if (["GET", "HEAD"].includes(request.method) && path === "/download/saku.apk") return androidReleaseResponse(request, env, await androidReleaseManifest(env), false);
   const androidDownload = path.match(/^\/download\/android\/(\d+)\.apk$/);
   if (["GET", "HEAD"].includes(request.method) && androidDownload) {
@@ -629,11 +645,18 @@ async function route(request, env) {
   const auth = await authenticate(request, env);
   const expectedUid = request.headers.get("x-saku-user-id");
   if (expectedUid && expectedUid !== auth.uid) throw fault(409, "Google account changed during synchronization");
-  if (auth.browser && request.method !== "GET" && (path.startsWith("/v2/") || path === "/v1/me" || path === "/v1/me/agreement" || path.startsWith("/v1/sessions") || path === "/v1/live-ticket") && expectedUid !== auth.uid) throw fault(403, "Account identity is required");
+  if (auth.browser && request.method !== "GET" && (path.startsWith("/v2/") || path === "/v1/me" || path === "/v1/me/agreement" || path === "/v1/me/consent" || path.startsWith("/v1/sessions") || path === "/v1/live-ticket") && expectedUid !== auth.uid) throw fault(403, "Account identity is required");
   const user = auth.user;
   if (!user) throw fault(404, "Account not found");
   if (user.deleting && !(request.method === "DELETE" && path === "/v1/me")) throw fault(410, "Account deletion is in progress");
   if (env.WRITE_ENABLED !== "true" && ((request.method === "PUT" && (path === "/v1/me" || path.startsWith("/v2/"))) || (request.method === "DELETE" && path === "/v1/me") || (request.method === "POST" && (path === "/v1/auth/google/drive" || path.startsWith("/v2/"))))) throw fault(503, "Cloud writes are paused for migration");
+  // Withdrawals always apply. Require receipts from every client after the rollout.
+  const consentPurpose = request.method === "POST" ? consentPurposeFor(path) : null;
+  if (consentPurpose) {
+    const status = await consentStatus(env.DB, auth.uid, consentPurpose);
+    if (status === "required") throw fault(403, "consent_required");
+    if (status === "missing" && env.AI_CONSENT_REQUIRED === "true") throw fault(403, "consent_missing");
+  }
   if (request.method === "POST" && path === "/v1/merchants/clean") {
     if (expectedUid !== auth.uid) throw fault(403, "Account identity is required");
     if (!aiImportAvailable(env)) throw fault(503, "AI name cleaning is unavailable");
@@ -641,7 +664,7 @@ async function route(request, env) {
     try { names = validateCleanInput(await readBody(request, 8_000)); }
     catch (error) { throw fault(400, error.message); }
     const day = new Date().toISOString().slice(0, 10);
-    const reservation = await reserveImport(env.DB, day, auth.uid, CLEAN_RESERVATION);
+    const reservation = await reserveImport(env.DB, day, auth.uid, CLEAN_RESERVATION, env);
     if (!reservation.reserved) throw fault(429, reservation.limit === "user" ? "You've used today's AI allowance for your account." : "Saku's shared AI allowance is used for today.");
     let answer;
     try { answer = await env.AI.run(MODEL, { messages: cleanMessages(names), max_completion_tokens: 512, temperature: 0, seed: 0, chat_template_kwargs: { enable_thinking: false }, response_format: { type: "json_object" }, store: false, n: 1 }); }
@@ -658,7 +681,7 @@ async function route(request, env) {
     catch (error) { throw fault(400, error.message); }
     const day = new Date().toISOString().slice(0, 10);
     const runPass = async (messages) => {
-      const reservation = await reserveImport(env.DB, day, auth.uid);
+      const reservation = await reserveImport(env.DB, day, auth.uid, undefined, env);
       if (!reservation.reserved) throw fault(429, reservation.limit === "user" ? "You've used today's AI import allowance for your account. Your draft is saved on this device; try again after 07:00 WIB." : "Saku's shared AI import allowance is used for today. Your draft is saved on this device; try again after 07:00 WIB.");
       const answer = await env.AI.run(MODEL, { messages, max_completion_tokens: 4096, temperature: 0, seed: 0, chat_template_kwargs: { enable_thinking: false }, response_format: { type: "json_object" }, store: false, n: 1 });
       await settleImport(env.DB, day, auth.uid, answer);
@@ -667,7 +690,8 @@ async function route(request, env) {
     const unreadable = (error) => {
       if (error?.status) throw error;
       const known = ["A summary cannot replace transaction details","AI returned an unreadable response", "AI response was cut off; split this page and retry", "AI returned incomplete JSON; retry this page", "AI returned an invalid transaction list", "AI returned an invalid transaction", "Check the printed summary dates and totals", "Check summary categories", "Check summary category amount", "Summary categories exceed printed movement totals", "Summary totals disagreed between reads; retry this source"];
-      console.error("Import reading failed", { reason: known.includes(error?.message) ? error.message : "reader_or_model_failure" });
+      console.error("Import reading failed", { reason: known.includes(error?.message) ? error.message : "reader_or_model_failure",
+        ...(env.RUNTIME_DIAGNOSTICS === "true" && error?.responseShape ? { shape: error.responseShape } : {}) });
       throw fault(502, "Could not extract this page. It remains in your local draft for retry.");
     };
     // BCA screenshots are copied field by field and parsed here (2.4.0).
@@ -680,25 +704,25 @@ async function route(request, env) {
       catch (error) { unreadable(error); }
     };
     const general = async (bank, first) => {
-      const sourceText = input.kind === "text" ? input.text : "";
+      const sourceText = input.kind === "text" ? input.text : (bank === "btn" && input.pdfPage || bank === "ovo" && !input.pdfPage) ? input.ocrText || "" : "";
       const read = { ...input, ...(bank ? { bank } : {}) };
       try {
         const firstAnswer = first ? undefined : await runPass(importMessages(read));
-        const firstRows = first?.rows || parseImportAnswer(firstAnswer, input.kind, input.month, sourceText);
+        const firstRows = first?.rows || parseImportAnswer(firstAnswer, input.kind, input.month, sourceText, bank, input.pdfPage);
         const firstSummary = first ? first.summary : parseImportSummary(firstAnswer);
         if (input.readingMode === "transactions" && firstSummary) throw new Error("A summary cannot replace transaction details");
         const verifiedAnswer = await runPass(importVerificationMessages(read, firstRows));
-        const verifiedRows = parseImportAnswer(verifiedAnswer, input.kind, input.month, sourceText);
+        const verifiedRows = parseImportAnswer(verifiedAnswer, input.kind, input.month, sourceText, bank, input.pdfPage);
         const summary = parseImportSummary(verifiedAnswer);
         if (input.readingMode === "transactions" && summary) throw new Error("A summary cannot replace transaction details");
         if (JSON.stringify(firstSummary) !== JSON.stringify(summary)) throw new Error("Summary totals disagreed between reads; retry this source");
-        return reply({ rows: summary ? [] : mergeImportPasses(firstRows, verifiedRows), ...(bank ? { bank } : {}), ...(summary ? { summary } : {}) }, 200, cors);
+        return reply({ rows: summary ? [] : mergeImportPasses(firstRows, verifiedRows, bank), ...(bank ? { bank } : {}), ...(summary ? { summary } : {}) }, 200, cors);
       } catch (error) { unreadable(error); }
     };
     // 2.4.0 clients ask for BCA only.
     if (input.source === "bca") {
       if (input.kind === "text" && !looksLikeBcaStatement(input.text)) throw fault(422, "not_bca");
-      return input.kind === "image" ? readBcaImage() : general();
+      return input.kind === "image" ? (input.pdfPage ? general("bca") : readBcaImage()) : general();
     }
     if (!input.source) return general();
     // Monthly check (3.0): BCA, Jago, GoPay, SeaBank, DANA and blu by BCA. A text statement names its bank in its
@@ -715,9 +739,9 @@ async function route(request, env) {
     catch (error) { unreadable(error); }
     const bank = answerBank(answer);
     if (!bank) throw fault(422, "unsupported_bank");
-    if (bank === "bca") return readBcaImage("bca");
+    if (bank === "bca" && !input.pdfPage) return readBcaImage("bca");
     let firstRows;
-    try { firstRows = parseImportAnswer(answer, input.kind, input.month, ""); }
+    try { firstRows = parseImportAnswer(answer, input.kind, input.month, (bank === "btn" && input.pdfPage || bank === "ovo" && !input.pdfPage) ? input.ocrText || "" : "", bank, input.pdfPage); }
     catch (error) { unreadable(error); }
     return general(bank, { rows: firstRows, summary: parseImportSummary(answer) });
   }
@@ -730,7 +754,7 @@ async function route(request, env) {
     catch (error) { throw fault(400, error.message); }
     const reservationSize = matching ? MATCH_RESERVATION : BUDGET_RESERVATION;
     const day = new Date().toISOString().slice(0, 10);
-    const reservation = await reserveImport(env.DB, day, auth.uid, reservationSize);
+    const reservation = await reserveImport(env.DB, day, auth.uid, reservationSize, env);
     if (!reservation.reserved) throw fault(429, reservation.limit === "user" ? "You've used today's AI allowance for your account." : "Saku's shared AI allowance is used for today.");
     let answer;
     try { answer = await env.AI.run(MODEL, { messages: matching ? matchMessages(input) : budgetMessages(input), max_completion_tokens: 1024, temperature: 0, seed: 0, chat_template_kwargs: { enable_thinking: false }, response_format: { type: "json_object" }, store: false, n: 1 }); }
@@ -783,6 +807,14 @@ async function route(request, env) {
     if (bytes.length !== size || !validAvatar(bytes)) throw fault(400, "Choose a static profile image up to 512 pixels");
     const next = await saveCustomAvatar(env, auth, name, bytes);
     return reply({ user: ownUser(next) }, 200, cors);
+  }
+  if (request.method === "POST" && path === "/v1/me/consent") {
+    let input;
+    try { input = validateConsentInput(await readBody(request)); }
+    catch (error) { throw fault(400, error.message); }
+    const consent = await recordConsent(env.DB, auth.uid, input);
+    if (!consent) throw fault(403, "consent_required");
+    return reply({ consent }, 200, cors);
   }
   if (request.method === "POST" && path === "/v1/me/agreement") {
     const input = await readBody(request);

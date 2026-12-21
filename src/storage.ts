@@ -1,7 +1,6 @@
+import { clearConsentReceipts } from "./consent";
 import { Preferences } from "@capacitor/preferences";
 import { Capacitor } from "@capacitor/core";
-import { Filesystem, Directory, Encoding } from "@capacitor/filesystem";
-import { Share } from "@capacitor/share";
 import { type Data, emptyData, validateData } from "./domain";
 import { markCloudDirty, removeSyncBase } from "./cloud";
 import { refreshHomeWidgets, scheduleCloudSync } from "./homeWidget";
@@ -54,6 +53,7 @@ export async function removeUserData(userId: string) {
   await deleteOwnerImportDrafts(userId);
   await clearNotificationInbox();
   localStorage.removeItem(importConsentKey(userId));
+  clearConsentReceipts(userId);
   if (Capacitor.isNativePlatform()) await removeNativeLedger(userId);
   await Preferences.remove({ key: userKey(userId) });
   await removeSyncBase(userId);
@@ -62,6 +62,9 @@ export async function removeUserData(userId: string) {
 }
 export async function download(name: string, content: string, type: string) {
   if (Capacitor.isNativePlatform()) {
+    const [{ Filesystem, Directory, Encoding }, { Share }] = await Promise.all([
+      import("@capacitor/filesystem"), import("@capacitor/share"),
+    ]);
     const file = await Filesystem.writeFile({
       path: name,
       data: content,

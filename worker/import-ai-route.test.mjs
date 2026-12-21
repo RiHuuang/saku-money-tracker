@@ -127,5 +127,18 @@ try {
   env.AI.run = async () => ({ response: JSON.stringify({ bank: "dana", summary: { ...summary, outgoing: summaryCalls++ ? 100001 : 100000 }, rows: [] }), usage: { prompt_tokens: 1000, completion_tokens: 100 } });
   const disagreement = await request(summaryInput);
   assert.equal(disagreement.status, 502, "disagreeing summary totals cannot be accepted");
+  // Stage QA can use the owner-approved ceiling without resetting settled usage.
+  const sharedBefore = sqlite.prepare("SELECT neurons FROM import_ai_budget WHERE day=?").get(day).neurons;
+  sqlite.prepare("UPDATE import_ai_budget SET neurons=1213 WHERE day=?").run(day);
+  sqlite.prepare("UPDATE import_ai_user_budget SET neurons=1213 WHERE uid=? AND day=?").run(uid, day);
+  env.AI_TEST_DAILY_CAP = "8000";
+  const qaAdmitted = await request();
+  assert.notEqual(qaAdmitted.status, 429, "existing QA usage below the explicit Stage ceiling is admitted");
+  sqlite.prepare("UPDATE import_ai_budget SET neurons=5501 WHERE day=?").run(day);
+  assert.equal((await request()).status, 429, "reserve the whole 2500 neurons before admitting work under8000");
+  env.AI_TEST_DAILY_CAP = "10000";
+  assert.equal((await request()).status, 429, "an override above8000 falls back to the production defaults");
+  delete env.AI_TEST_DAILY_CAP;
+  sqlite.prepare("UPDATE import_ai_budget SET neurons=? WHERE day=?").run(sharedBefore, day);
   console.log("AI import route: auth, release gate, input validation and quota passed with a stub binding");
 } finally { delete crypto.subtle.timingSafeEqual; sqlite.close(); }

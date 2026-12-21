@@ -1,16 +1,8 @@
 import { useState } from "react";
 import { PencilLine, SlidersHorizontal, Trash2, Wallet } from "lucide-react";
 import { accountBalance, accountIsReferenced, compact, money, renameAccount, type Data, type Transaction } from "./domain";
-import { DonutRing, Modal } from "./components";
+import { DonutRing, Modal, accountColor } from "./components";
 import { t } from "./i18n";
-
-// Accounts keep their colour by their place in the account list, never by rank, so a balance change never repaints them.
-// The six hues pass the palette validator on both surfaces; past six, accounts share the neutral "other" colour.
-const SLOTS = 6;
-export const accountColor = (data: Data, account: string) => {
-  const index = data.accounts.indexOf(account);
-  return index >= 0 && index < SLOTS ? `var(--account-${index + 1})` : "var(--account-other)";
-};
 
 // The cash card's own view: the same total, split by where the money actually sits.
 export function AccountsOverview({ data, monthTransactions, onClose, onEdit }: {

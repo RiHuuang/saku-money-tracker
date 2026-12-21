@@ -6,11 +6,13 @@ const bundle = await build({
   entryPoints: ["src/cloud.ts"], bundle: true, platform: "node", format: "esm", write: false,
   define: { "import.meta.env.VITE_SAKU_API_URL": JSON.stringify("https://api.example.invalid") },
   plugins: [{ name: "native-session-fixture", setup(builder) {
-    builder.onResolve({ filter: /^@capacitor\/(core|preferences)$|^\.\/(homeWidget|nativeLedger)$/ }, ({ path }) => ({ path, namespace: "fixture" }));
+    builder.onResolve({ filter: /^@capacitor\/(app|core|preferences)$|^\.\/(homeWidget|nativeLedger)$/ }, ({ path }) => ({ path, namespace: "fixture" }));
     builder.onLoad({ filter: /.*/, namespace: "fixture" }, ({ path }) => ({ contents: path === "@capacitor/core"
       ? "export const Capacitor={isNativePlatform:()=>true}; export const registerPlugin=()=>globalThis.sakuSessionFixture.plugin;"
       : path === "@capacitor/preferences"
         ? "export const Preferences=globalThis.sakuSessionFixture.preferences;"
+      : path === "@capacitor/app"
+        ? "export const App={getInfo:async()=>({build:'42'})};"
       : path === "./nativeLedger"
         ? "export const acknowledgeNativeLedger=async()=>true; export const loadNativeSyncBase=async()=>null; export const saveNativeSyncBase=async()=>{};"
         : "export const refreshHomeWidgets=async()=>{};" }));
@@ -28,6 +30,7 @@ globalThis.sakuSessionFixture = {
 };
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (url, options = {}) => {
+  assert.equal(new Headers(options.headers).get("x-saku-app-build"), "42");
   if (url.endsWith("/v1/auth/refresh")) {
     refreshCount++;
     await new Promise(setImmediate);
@@ -127,6 +130,7 @@ try {
   globalThis.fetch = async (url, options) => {
     const pathname = new URL(url).pathname;
     loginCalls.push(pathname);
+    assert.equal(new Headers(options.headers).get("x-saku-app-build"), "42");
     assert.equal(saveCount, savedBeforeLogin, "an unfinished login must not persist a session");
     if (pathname === "/v1/auth/google") {
       assert.equal(JSON.parse(options.body).bounded, true);
@@ -144,7 +148,33 @@ try {
   globalThis.fetch = async () => Response.json({ pendingToken: "malformed" }, { status: 202 });
   await assert.rejects(cloud.signInGoogle(), /Invalid Google sign-in response/);
   assert.equal(saveCount, savedBeforeLogin + 1);
-  console.log("Cloud client: concurrent refresh, account-switch protection, separate Sheet refresh, and Sheet outage recovery passed");
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (callback, ms, ...args) => realSetTimeout(callback, ms === 300_000 ? 5 : ms, ...args);
+  try {
+    const page = { kind: "text", month: "2026-12", text: "Statement page" };
+    for (const held of ["headers", "body"]) {
+      let calls = 0, aborted = false;
+      globalThis.fetch = async (url, options) => {
+        assert.ok(url.endsWith("/v1/import/extract"));
+        calls++;
+        const error = () => { aborted = true; return new DOMException("Aborted", "AbortError"); };
+        if (options.signal.aborted) throw error();
+        if (held === "headers") return new Promise((_resolve, reject) => options.signal.addEventListener("abort", () => reject(error()), { once: true }));
+        return new Response(new ReadableStream({ start(controller) {
+          options.signal.addEventListener("abort", () => controller.error(error()), { once: true });
+        } }));
+      };
+      await assert.rejects(cloud.extractImportPage(state.user.id, page), /import_timeout/);
+      assert.equal(aborted, true, `a stalled response ${held} must be cancelled`);
+      assert.equal(calls, 1, "a timed-out import must not automatically retry");
+    }
+    let successSignal;
+    globalThis.fetch = async (_url, options) => { successSignal = options.signal; return Response.json({ rows: [] }); };
+    assert.deepEqual(await cloud.extractImportPage(state.user.id, page), { rows: [] });
+    await new Promise(resolve => realSetTimeout(resolve, 15));
+    assert.equal(successSignal.aborted, false, "successful JSON consumption clears its deadline");
+  } finally { globalThis.setTimeout = realSetTimeout; }
+  console.log("Cloud client: refresh races, account-switch protection, Sheet recovery, and bounded import headers/body with no automatic retry passed");
 } finally {
   globalThis.fetch = originalFetch;
   delete globalThis.sakuSessionFixture;

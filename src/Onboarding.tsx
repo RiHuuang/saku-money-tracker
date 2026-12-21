@@ -48,9 +48,6 @@ export default function Onboarding({ busy, suggestedName, userId, onClose, onSta
     return [...list, { key, name: value, icon: iconFor(value) }];
   }, []);
   const plan = usePlanSuggestion({ income: incomeValue, kind: incomeKind, pockets: planPockets, data: emptyData(), month, userId });
-  const asked = useRef(false);
-  // The AI refines once, when the split first shows; "Ask Saku again" repeats it on request.
-  useEffect(() => { if (step === 2 && incomeValue >= 100_000 && plan.rows.length && !asked.current) { asked.current = true; void plan.refine(); } }, [step, plan.rows.length, incomeValue]);
   useEffect(() => { heading.current?.focus({ preventScroll: true }); root.current?.scrollTo?.({ top: 0, behavior: reducedMotion() ? "auto" : "smooth" }); }, [step]);
   // Android back steps back through setup instead of closing it.
   useEffect(() => {
@@ -136,10 +133,7 @@ export default function Onboarding({ busy, suggestedName, userId, onClose, onSta
         {step === 2 && <>
           <div className="onboarding-chips is-pockets" role="group" aria-label={t("pocketIdeas")}>{[...new Set([...suggestedPockets(), ...pocketNames])].map((value) => { const on = pocketNames.some((item) => item.toLocaleLowerCase("id-ID") === value.toLocaleLowerCase("id-ID")); return <button type="button" key={value} className={on ? "is-selected" : undefined} aria-pressed={on} onClick={() => togglePocket(value)}>{on ? <Check size={14} aria-hidden="true" /> : <Plus size={14} aria-hidden="true" />}{value}</button>; })}</div>
           <form className="onboarding-custom" onSubmit={addCustom}><input value={custom} maxLength={40} placeholder={t("customPocket")} aria-label={t("customPocket")} onChange={(event) => setCustom(event.target.value)} /><button className="button secondary" type="submit" disabled={!custom.trim()}><Plus size={16} />{t("addPocket")}</button></form>
-          {incomeValue > 0 && plan.rows.length > 0 && <>
-            <AllocationEditor income={incomeValue} rows={plan.rows} data={emptyData()} state={plan.state} onChange={plan.setRows} onSpread={plan.spread} />
-            {userId && <button type="button" className="text-button onboarding-ask" disabled={plan.state === "thinking"} onClick={() => void plan.refine()}><Sparkles size={14} aria-hidden="true" />{t("askSakuAgain")}</button>}
-          </>}
+          {incomeValue > 0 && plan.rows.length > 0 && <AllocationEditor income={incomeValue} rows={plan.rows} data={emptyData()} state={plan.state} onChange={plan.setRows} onSpread={plan.spread} onRefine={userId ? plan.refine : undefined} />}
           {!incomeValue && pocketNames.length > 0 && <div className="onboarding-plain">{pocketNames.map((value, index) => <div className="setup-row onboarding-pop" key={value}><PocketIcon name={iconFor(value)} color={COLORS[index % COLORS.length]} size={16} /><span>{value}</span><div className="amount-input"><span>Rp</span><MoneyInput aria-label={`${value} ${t("monthlyBudget")}`} placeholder={t("monthlyBudget")} value={plainBudgets[value] || ""} onValueChange={(budget) => setPlainBudgets({ ...plainBudgets, [value]: budget })} /></div></div>)}<p className="field-help">{t("noIncomeSplitHelp")}</p></div>}
         </>}
         {step === 3 && <>

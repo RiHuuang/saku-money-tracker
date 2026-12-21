@@ -36,10 +36,14 @@ test("reconciliation history is optional, rejects invalid fingerprints and merge
   assert.throws(() => validateData({ ...local, reconciliationBatches: [{ ...local.reconciliationBatches![0], transactions: [{ id: "a", after: "{broken" }] }] }));
 });
 
-test("confirmed statement mappings survive backup validation and reject missing accounts", () => {
-  const data = { ...emptyData(), accounts: ["Cash", "Jago"], statementAccountMappings: [{ id: "jago-pocket", bank: "jago", statementAccount: "Spending pocket", account: "Jago" }] };
+test("confirmed statement mappings round-trip for supported banks and reject unknown banks or accounts", () => {
+  const data = { ...emptyData(), accounts: ["Cash", "Jago", "Jenius Savings"], statementAccountMappings: [
+    { id: "jago-pocket", bank: "jago", statementAccount: "Spending pocket", account: "Jago" },
+    { id: "jenius:Cash Cow", bank: "jenius", statementAccount: "Cash Cow", account: "Jenius Savings" },
+  ] };
   assert.deepEqual(validateData(JSON.parse(JSON.stringify(data))).statementAccountMappings, data.statementAccountMappings);
-  assert.throws(() => validateData({ ...data, statementAccountMappings: [{ ...data.statementAccountMappings[0], account: "Missing" }] }));
+  assert.throws(() => validateData({ ...data, statementAccountMappings: [{ ...data.statementAccountMappings[1], account: "Missing" }] }));
+  assert.throws(() => validateData({ ...data, statementAccountMappings: [{ ...data.statementAccountMappings[1], bank: "unsupported" }] }));
 });
 
 test("statement balances retain independent evidence without accepting inferred invalid anchors", () => {
