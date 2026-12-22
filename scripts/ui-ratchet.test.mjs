@@ -38,6 +38,7 @@ for (const [theme, tokens] of [["light", light], ["dark", dark]]) {
   }
 }
 assert.match(css, /input, select, textarea \{[^}]*border-color: var\(--control-border\)/, "inputs use the 3:1 control border, not --line");
+assert.match(css, /input\[type="file"\]\[hidden\]\s*\{[^}]*display:\s*none\s*!important/, "custom file pickers stay hidden when form inputs use display: block");
 
 const smallFonts = (css.match(/(?:font-size:\s*|font:[^;]*?\s)(?:9|10|11)(?:\.\d+)?px/g) || []).length;
 assert.ok(smallFonts <= BASELINE.smallFonts, `9-11 px font sizes went up to ${smallFonts} (baseline ${BASELINE.smallFonts})`);
