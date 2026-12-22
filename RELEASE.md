@@ -1,6 +1,14 @@
 # Saku production release
 
-## Current direct APK release — December 21, 2026
+## Current direct APK release — December 22, 2026
+
+Saku 2.7.1 / build 20 fixes the Add transaction receipt camera control. The shared form stylesheet exposed the hidden file picker. The hotfix preserves its hidden attribute and retains the camera button's file-picker action. The mobile-width Chromium regression passed in both light and dark themes. Full npm regression, production web build, Direct assembly, lint, native unit tests and GitHub CI passed. [PR #87](https://github.com/RiHuuang/saku-money-tracker/pull/87) merged at `3e01a9ad4b300c163ac50fd927ca8ac253ce7aa7`. Production Worker `e54f73f1-4d46-4826-8d97-04029cbddaae` serves the merged build; all 75 public assets matched.
+
+The signed Direct APK `output/master-plan-verification/saku-2.7.1-build20-release.apk` is 18,778,012 bytes, SHA-256 `bd831d4f591ed0059c74d00d69828a2c2a7614958cb8a6177caa8dc58999c328`, package `id.saku.money` ARM64, versionCode 20, versionName 2.7.1. The existing release signer was verified, all 78 packaged web files matched and contained the fix, and both the versioned APK and public download alias match the signed artifact byte-for-byte. Minimum supported build remains 17. Google Play skipped.
+
+Production ledger references and all three stored snapshots were byte-identical before and after publication across four accounts, retaining all 763 transactions. No production ledger writes were made during release. Physical installation of 2.7.1 remains unverified.
+
+### Previous 2.7.0 release — December 21, 2026
 
 Saku 2.7.0 / build 19 includes the verified statement-reading, local OCR, notification-reader recovery, reconciliation, accessibility, and privacy updates from [PR #85](https://github.com/RiHuuang/saku-money-tracker/pull/85), incorporating the original Claude work and subsequent Codex/Gemini fixes. GitHub CI passed. The merged source is `84c6670dd7a1e8556e3b791e42616672e7159a62`; production Worker version `c4890fb6-7199-4251-b2d7-680a754add74` serves the merged app with enforced CSP. All 75 public build assets matched production; health, privacy, terms and account deletion returned 200; the unauthenticated profile request returned 401.
 
