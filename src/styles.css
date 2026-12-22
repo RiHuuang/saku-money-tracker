@@ -314,6 +314,10 @@ select,
 textarea {
   min-width: 0;
 }
+/* File pickers opened by custom buttons must stay hidden inside styled forms. */
+input[type="file"][hidden] {
+  display: none !important;
+}
 input[type="number"] {
   appearance: textfield;
 }
